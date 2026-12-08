@@ -154,6 +154,7 @@ export default function GameClient() {
       if (e.repeat) return;
       if (key === 'j') engine.attack();
       else if (key === 'k') engine.dodge();
+      else if (key === 'l') engine.jump();
       else if (key === 'q') engine.skill(0);
       else if (key === 'e') engine.skill(1);
       else if (key === ' ') engine.burst();
@@ -313,6 +314,15 @@ export default function GameClient() {
         >
           S2
           <div className="cd-mask" style={{ ['--cd' as string]: `${cdPct(hud.skill2Cd, 12)}%` }} />
+        </button>
+        <button
+          className="action-btn jump"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            engineRef.current?.jump();
+          }}
+        >
+          SALTO
         </button>
         <button
           className={`action-btn burst ${hud.burstReady ? 'ready' : 'cooldown'}`}
@@ -482,8 +492,8 @@ export default function GameClient() {
               </button>
             </div>
             <p className="tiny muted center" style={{ marginTop: 10 }}>
-              Teclado: WASD mover · J atacar · K esquivar · Q/E habilidades · Espacio Burst · 1–7
-              cambiar héroe
+              Teclado: WASD mover · J atacar · L saltar · K esquivar · Q/E habilidades · Espacio
+              Burst · 1–7 cambiar héroe
             </p>
           </div>
         </div>

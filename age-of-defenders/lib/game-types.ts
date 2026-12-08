@@ -36,6 +36,8 @@ export interface HeroRuntime {
   attackAnim: number;
   hitAnim: number;
   alive: boolean;
+  grounded: boolean;
+  groundY: number;
   respawn: number;
   nodeIndex: number;
 }
@@ -93,8 +95,9 @@ export interface Particle {
   size: number;
   color: string;
   gravity: number;
-  kind: 'spark' | 'ring' | 'text' | 'smoke';
+  kind: 'spark' | 'ring' | 'text' | 'smoke' | 'slash';
   text?: string;
+  angle?: number;
 }
 
 export interface Summon {
@@ -168,6 +171,7 @@ export function makeHero(def: HeroDef, palette: Palette, x: number, y: number): 
     anim: Math.random() * Math.PI * 2,
     flash: 0, x, y, vx: 0, vy: 0, facing: 1,
     attackAnim: 0, hitAnim: 0, alive: true, respawn: 0, nodeIndex: 0,
+    grounded: true, groundY: y,
   };
   recalcHero(hero);
   return hero;

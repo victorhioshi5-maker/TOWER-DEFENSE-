@@ -363,11 +363,11 @@ export interface EnemyDef {
 }
 
 export const ENEMY_TYPES: EnemyDef[] = [
-  { id: 'imp', name: 'Imp Ceniciento', hp: 120, atk: 14, speed: 52, range: 46, size: 20, color: '#c25a3a', element: 'fire', boss: false },
-  { id: 'stalker', name: 'Acechador', hp: 95, atk: 20, speed: 74, range: 52, size: 22, color: '#7a4fb0', element: 'dark', boss: false, flying: false },
-  { id: 'brute', name: 'Bruto de Piedra', hp: 300, atk: 26, speed: 30, range: 58, size: 32, color: '#5c6b4a', element: 'earth', boss: false },
-  { id: 'caster', name: 'Ojo Maldito', hp: 150, atk: 22, speed: 38, range: 240, size: 22, color: '#ff7ad9', element: 'summon', boss: false, flying: true },
-  { id: 'boss', name: 'Jefe Demoníaco', hp: 1100, atk: 48, speed: 26, range: 70, size: 44, color: '#ff3b5c', element: 'dark', boss: true },
+  { id: 'imp', name: 'Imp Ceniciento', hp: 175, atk: 15, speed: 50, range: 46, size: 20, color: '#c25a3a', element: 'fire', boss: false },
+  { id: 'stalker', name: 'Acechador', hp: 145, atk: 21, speed: 72, range: 52, size: 22, color: '#7a4fb0', element: 'dark', boss: false, flying: false },
+  { id: 'brute', name: 'Bruto de Piedra', hp: 390, atk: 27, speed: 30, range: 58, size: 32, color: '#5c6b4a', element: 'earth', boss: false },
+  { id: 'caster', name: 'Ojo Maldito', hp: 195, atk: 23, speed: 38, range: 240, size: 22, color: '#ff7ad9', element: 'summon', boss: false, flying: true },
+  { id: 'boss', name: 'Jefe Demoníaco', hp: 1500, atk: 50, speed: 28, range: 74, size: 44, color: '#ff3b5c', element: 'dark', boss: true },
 ];
 
 export function maxPartyForDifficulty(d: DifficultyId): number {

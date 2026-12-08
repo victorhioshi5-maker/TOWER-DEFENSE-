@@ -30,9 +30,11 @@ import {
   WORLD_H,
   WORLD_W,
   drawBackground,
+  drawBossBar,
   drawCore,
   drawEnemySprite,
   drawHeroSprite,
+  drawOffscreenMarkers,
   drawProjectileSprite,
   drawSummon,
   roundRect,
@@ -102,6 +104,7 @@ export interface EngineOptions {
 
 const HERO_NODE_X = [420, 560, 660, 320, 740, 280, 800];
 const MAX_PARTICLES = 260;
+const GRAVITY = 1600;
 
 export class GameEngine {
   private canvas: HTMLCanvasElement;
@@ -134,6 +137,9 @@ export class GameEngine {
   private combo = 0;
   private comboTimer = 0;
   private shake = 0;
+  private hitstop = 0;
+  private camX = 0;
+  private mapW = 2400;
   private hudTimer = 0;
   private victorySent = false;
   private defeatSent = false;
@@ -153,6 +159,7 @@ export class GameEngine {
     if (!ctx) throw new Error('Canvas 2D no disponible');
     this.ctx = ctx;
 
+    this.mapW = 1800 + this.stage.id * 45;
     const dpr = Math.min(2, typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1);
     canvas.width = Math.round(WORLD_W * dpr);
     canvas.height = Math.round(WORLD_H * dpr);
@@ -162,7 +169,7 @@ export class GameEngine {
     for (let i = 0; i < count; i++) {
       const def = opts.party[i];
       const palette = opts.palettes[i] ?? def.palette;
-      const nodeX = HERO_NODE_X[i] ?? 420 + i * 60;
+      const nodeX = 250 + i * 62;
       const hero = makeHero(def, palette, nodeX, LANE_Y + 8);
       hero.nodeIndex = i;
       this.heroes.push(hero);
@@ -220,6 +227,25 @@ export class GameEngine {
     const mult = 0.8 + this.combo * 0.18;
     const dmgBase = hero.atk * mult * hero.buffMult;
     const ranged = hero.range > 170;
+    hero.x = Math.max(140, Math.min(this.mapW - 50, hero.x + hero.facing * 9));
+
+    if (!hero.grounded) {
+      // Ataque aereo: golpe de descenso
+      hero.vy = 780;
+      hero.grounded = false;
+      const cx = hero.x;
+      const cy = hero.y - 6;
+      this.ring(cx, cy, 96, hero.palette.eye);
+      for (const e of this.enemies) {
+        if (e.dead) continue;
+        if (Math.hypot(e.x - cx, e.y - cy) < 110 + e.size) {
+          this.damageEnemy(e, dmgBase * 1.3, hero.def.elements[0], hero);
+        }
+      }
+      this.shake = Math.max(this.shake, 7);
+      this.hitstop = 0.05;
+      return;
+    }
 
     if (ranged) {
       const target = this.nearestEnemy(hero.x, hero.y, 620);
@@ -244,18 +270,42 @@ export class GameEngine {
         (e) => !e.dead && Math.abs(e.y - hero.y) < 70 && (e.x - hero.x) * hero.facing > -18 && Math.abs(e.x - hero.x) < 96
       );
       const isThird = this.combo === 3;
-      const radius = isThird ? 120 : 92;
+      const radius = isThird ? 124 : 96;
+      this.particles.push({
+        x: hero.x + hero.facing * 42, y: hero.y - 26, vx: 0, vy: 0,
+        life: 0.14, maxLife: 0.14, size: isThird ? 58 : 44,
+        color: hero.palette.eye, gravity: 0, kind: 'slash',
+        angle: hero.facing > 0 ? (isThird ? -0.5 : 0.15) : Math.PI - (isThird ? -0.5 : 0.15),
+      });
       for (const e of hits) {
-        this.damageEnemy(e, dmgBase * (isThird ? 1.25 : 1), hero.def.elements[0], hero);
+        this.damageEnemy(e, dmgBase * (isThird ? 1.3 : 1), hero.def.elements[0], hero);
+        if (isThird) {
+          e.x += hero.facing * 34;
+          e.stun = Math.max(e.stun, 0.18);
+        }
       }
       if (isThird) {
         this.ring(hero.x + hero.facing * 50, hero.y - 20, radius, hero.palette.eye);
-        this.addParticles(hero.x + hero.facing * 55, hero.y - 20, 10, hero.palette.eye, 160);
+        this.addParticles(hero.x + hero.facing * 55, hero.y - 20, 10, hero.palette.eye, 170);
+        this.shake = Math.max(this.shake, 5);
+        this.hitstop = 0.06;
       } else {
         this.addParticles(hero.x + hero.facing * 40, hero.y - 24, 5, hero.palette.eye, 120);
+        this.hitstop = 0.025;
       }
       this.burstCharge(hero, hits.length > 0 ? 5 : 2);
     }
+    this.emitHud();
+  }
+
+  jump(): void {
+    const hero = this.activeHero();
+    if (!hero || !hero.alive || this.state !== 'fighting') return;
+    if (!hero.grounded) return;
+    hero.grounded = false;
+    hero.vy = -560;
+    hero.groundY = hero.y;
+    this.addParticles(hero.x, hero.y, 5, '#cfd6e8', 110);
     this.emitHud();
   }
 
@@ -466,7 +516,12 @@ export class GameEngine {
   }
 
   // ------------------------------------------------------------------ update
-  private update(dt: number): void {
+  private update(rawDt: number): void {
+    if (this.hitstop > 0) {
+      this.hitstop -= rawDt;
+      return;
+    }
+    const dt = rawDt;
     this.time += dt;
     this.dodgeCd = Math.max(0, this.dodgeCd - dt);
     this.invuln = Math.max(0, this.invuln - dt);
@@ -525,14 +580,28 @@ export class GameEngine {
         const nx = this.joy.x / Math.max(1, len);
         const ny = this.joy.y / Math.max(1, len);
         active.x += nx * active.speed * dt;
-        active.y += ny * active.speed * 0.62 * dt;
+        if (active.grounded) {
+          active.y += ny * active.speed * 0.5 * dt;
+          active.y = Math.max(LANE_Y - 46, Math.min(LANE_Y + 84, active.y));
+          active.groundY = active.y;
+        }
         active.vx = nx * active.speed;
         if (Math.abs(nx) > 0.15) active.facing = nx > 0 ? 1 : -1;
       } else {
         active.vx *= 0.8;
       }
-      active.x = Math.max(150, Math.min(900, active.x));
-      active.y = Math.max(LANE_Y - 46, Math.min(LANE_Y + 84, active.y));
+      if (!active.grounded) {
+        active.vy += GRAVITY * dt;
+        active.y += active.vy * dt;
+        if (active.vy > 0 && active.y >= active.groundY) {
+          active.y = active.groundY;
+          active.grounded = true;
+          active.vy = 0;
+          this.addParticles(active.x, active.y, 6, '#cfd6e8', 130);
+        }
+      }
+      active.x = Math.max(140, Math.min(this.mapW - 50, active.x));
+      this.camX = Math.max(0, Math.min(this.mapW - WORLD_W, active.x - WORLD_W * 0.42));
     }
 
     for (let i = 0; i < this.heroes.length; i++) {
@@ -545,7 +614,8 @@ export class GameEngine {
 
   private updateAlly(hero: HeroRuntime, dt: number): void {
     const target = this.nearestEnemy(hero.x, hero.y, 520);
-    const homeX = HERO_NODE_X[hero.nodeIndex] ?? 420;
+    const leaderX = this.activeHero()?.x ?? 420;
+    const homeX = Math.max(160, leaderX - 90 - hero.nodeIndex * 52);
     const isRanged = hero.range > 170;
 
     if (!target) {
@@ -574,7 +644,7 @@ export class GameEngine {
     } else {
       hero.vx *= 0.85;
     }
-    hero.x = Math.max(150, Math.min(900, hero.x));
+    hero.x = Math.max(150, Math.min(this.mapW - 50, hero.x));
     hero.y = Math.max(LANE_Y - 40, Math.min(LANE_Y + 80, hero.y));
 
     if (dist <= hero.range + target.size && hero.cooldowns.attack <= 0) {
@@ -611,7 +681,7 @@ export class GameEngine {
         if (e.dead) continue;
       }
       const speed = e.speed * (e.slow > 0 ? 0.5 : 1);
-      const targetHero = this.nearestHero(e.x, e.y, 210);
+      const targetHero = this.nearestHero(e.x, e.y, 300);
       const target = targetHero ?? null;
 
       if (target && target.alive) {
@@ -675,7 +745,14 @@ export class GameEngine {
       const next = this.spawnQueue.shift();
       if (!next) break;
       if (this.enemies.filter((e) => !e.dead).length < 26) {
-        this.spawnEnemy(next.defId, next.boss);
+        const progress = (this.wave - 1) / Math.max(1, this.totalWaves - 1);
+        const frontX = 520 + progress * (this.mapW - 780);
+        const x = next.boss
+          ? this.mapW - 230
+          : Math.random() < 0.3
+            ? this.mapW + 30 + Math.random() * 60
+            : frontX + Math.random() * 260;
+        this.spawnEnemy(next.defId, next.boss, x);
       }
     }
   }
@@ -848,10 +925,10 @@ export class GameEngine {
     this.spawnClock = 0;
     this.spawnQueue = [];
     const disaster = this.difficulty.allBosses;
-    let budget = (4 + this.stage.id * 0.8 + wave * 1.35) * (disaster ? 0.75 : 1);
+    let budget = (4.5 + this.stage.id * 0.95 + wave * 1.5) * (disaster ? 0.75 : 1);
     const isBossWave = wave === this.totalWaves || wave % 3 === 0;
     const entries: SpawnEntry[] = [];
-    let at = 1.0;
+    let at = 0.8;
 
     if (isBossWave && !disaster) {
       entries.push({ defId: 'boss', at, boss: true });
@@ -883,7 +960,7 @@ export class GameEngine {
     this.spawnQueue = entries;
   }
 
-  private spawnEnemy(defId: string, boss: boolean): void {
+  private spawnEnemy(defId: string, boss: boolean, spawnX?: number): void {
     const base = ENEMY_TYPES.find((e) => e.id === defId) ?? ENEMY_TYPES[0];
     const stageScaleHp = 1 + (this.stage.id - 1) * 0.22;
     const stageScaleAtk = 1 + (this.stage.id - 1) * 0.16;
@@ -905,7 +982,7 @@ export class GameEngine {
       element: base.element,
       boss: isBoss,
       flying: base.flying,
-      x: WORLD_W + 30 + Math.random() * 70,
+      x: spawnX ?? WORLD_W + 30,
       y: LANE_Y + (base.flying ? -58 : Math.random() * 8 - 4),
       facing: -1,
       attackCd: 0.8 + Math.random() * 0.8,
@@ -978,8 +1055,12 @@ export class GameEngine {
   private respawnHero(hero: HeroRuntime): void {
     hero.alive = true;
     hero.hp = Math.round(hero.maxHp * 0.4);
-    hero.x = HERO_NODE_X[hero.nodeIndex] ?? 420;
+    const leaderX = this.activeHero()?.x ?? 420;
+    hero.x = Math.max(160, leaderX - 90 - hero.nodeIndex * 52);
     hero.y = LANE_Y + 8;
+    hero.groundY = hero.y;
+    hero.grounded = true;
+    hero.vy = 0;
     hero.burstCharge = 0;
     this.ring(hero.x, hero.y - 20, 50, '#9fe8ff');
   }
@@ -1133,7 +1214,12 @@ export class GameEngine {
     const shakeX = this.shake > 0 ? (Math.random() - 0.5) * this.shake : 0;
     const shakeY = this.shake > 0 ? (Math.random() - 0.5) * this.shake * 0.6 : 0;
     const waveRatio = (this.wave - 1) / Math.max(1, this.totalWaves - 1);
-    drawBackground(ctx, this.stage, waveRatio, this.time, shakeX, shakeY);
+    const camX = this.camX;
+    drawBackground(ctx, this.stage, waveRatio, this.time, shakeX, shakeY, camX, this.mapW);
+
+    // Mundo (se desplaza con la camara, estilo side-scroller)
+    ctx.save();
+    ctx.translate(-camX + shakeX, shakeY);
 
     // Zonas de daño
     for (const z of this.zones) {
@@ -1151,15 +1237,21 @@ export class GameEngine {
 
     drawCore(ctx, this.coreHp / this.coreMax, this.time, this.opts.invincible);
 
-    // Marcas de nodos tácticos
-    for (const h of this.heroes) {
-      const nx = HERO_NODE_X[h.nodeIndex] ?? h.x;
-      ctx.strokeStyle = 'rgba(140,220,255,0.16)';
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.ellipse(nx, LANE_Y + 12, 24, 7, 0, 0, Math.PI * 2);
-      ctx.stroke();
-    }
+    // Indicador de avance del mapa
+    const gateX = Math.min(this.mapW - 40, 520 + ((this.wave - 1) / Math.max(1, this.totalWaves - 1)) * (this.mapW - 780));
+    ctx.strokeStyle = 'rgba(255,209,102,0.18)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([10, 8]);
+    ctx.beginPath();
+    ctx.moveTo(gateX, LANE_Y - 120);
+    ctx.lineTo(gateX, WORLD_H - 10);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = 'rgba(255,209,102,0.55)';
+    ctx.font = 'bold 11px system-ui, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('ZONA ' + this.wave, gateX, LANE_Y - 132);
+    ctx.textAlign = 'left';
 
     for (const s of this.summons) drawSummon(ctx, s, this.time);
 
@@ -1198,6 +1290,16 @@ export class GameEngine {
         ctx.beginPath();
         ctx.ellipse(p.x, p.y, p.size * (0.4 + progress * 0.9), p.size * 0.45 * (0.4 + progress * 0.9), 0, 0, Math.PI * 2);
         ctx.stroke();
+      } else if (p.kind === 'slash') {
+        const sway = (1 - p.life / p.maxLife);
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.angle ?? 0);
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = 6 * (1 - sway) + 1.5;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(0, 0, p.size, -1.1 + sway * 0.6, 1.1 + sway * 0.6);
+        ctx.stroke();
       } else {
         ctx.fillStyle = p.color;
         ctx.beginPath();
@@ -1206,6 +1308,21 @@ export class GameEngine {
       }
       ctx.restore();
     }
+
+    ctx.restore();
+
+    // Flechas de enemigos fuera de pantalla + nucleo
+    const markers: Array<{ x: number; y: number; color: string }> = [];
+    for (const e of this.enemies) {
+      if (e.dead) continue;
+      markers.push({ x: e.x, y: e.y, color: e.boss ? '#ff3b5c' : '#ff8a5c' });
+    }
+    if (CORE_X < camX) markers.push({ x: CORE_X, y: LANE_Y - 10, color: '#7de3ff' });
+    drawOffscreenMarkers(ctx, markers, camX);
+
+    // Barra de jefe activo
+    const boss = this.enemies.find((e) => e.boss && !e.dead);
+    if (boss) drawBossBar(ctx, boss.name, Math.max(0, boss.hp / boss.maxHp));
 
     // Viñeta
     const vignette = ctx.createRadialGradient(WORLD_W / 2, WORLD_H / 2, 200, WORLD_W / 2, WORLD_H / 2, 620);

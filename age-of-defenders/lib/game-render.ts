@@ -36,7 +36,9 @@ export function drawBackground(
   waveRatio: number,
   time: number,
   shakeX: number,
-  shakeY: number
+  shakeY: number,
+  camX = 0,
+  mapW = WORLD_W
 ): void {
   const corruption = Math.min(1, stage.corruption * 0.7 + waveRatio * 0.3);
   ctx.save();
@@ -66,12 +68,12 @@ export function drawBackground(
   ctx.arc(moonX, moonY, 26, 0, Math.PI * 2);
   ctx.fill();
   ctx.globalAlpha = 1;
-  ctx.strokeStyle = 'rgba(60,20,50,0.55)';
-  ctx.lineWidth = 2;
+  // grieta fina del eclipse
+  ctx.strokeStyle = 'rgba(90,40,70,0.4)';
+  ctx.lineWidth = 1.4;
   ctx.beginPath();
-  ctx.moveTo(moonX - 18, moonY - 6);
-  ctx.lineTo(moonX - 2, moonY + 2);
-  ctx.lineTo(moonX + 6, moonY - 12);
+  ctx.moveTo(moonX + 10, moonY - 20);
+  ctx.quadraticCurveTo(moonX + 2, moonY - 4, moonX + 14, moonY + 8);
   ctx.stroke();
 
   // Estrellas
@@ -85,10 +87,10 @@ export function drawBackground(
   }
   ctx.globalAlpha = 1;
 
-  // Skyline lejano (capa 1)
-  drawSkyline(ctx, stage, 0.45, 300, 12, 0.55, 0);
+  // Skyline lejano (capa 1) con parallax
+  drawSkyline(ctx, stage, 0.45, 300, 12, 0.55, 0, camX * 0.35, mapW);
   // Skyline cercano (capa 2)
-  drawSkyline(ctx, stage, 0.75, 356, 20, 0.8, 7);
+  drawSkyline(ctx, stage, 0.75, 356, 20, 0.8, 7, camX * 0.65, mapW);
 
   // Niebla demoníaca
   const fog = ctx.createLinearGradient(0, 300, 0, WORLD_H);
@@ -127,10 +129,14 @@ export function drawBackground(
   ctx.strokeStyle = stage.palette.accent;
   ctx.shadowColor = stage.palette.accent;
   ctx.shadowBlur = 8;
-  const crackCount = 3 + Math.floor(corruption * 8);
+  const crackCount = 6 + Math.floor(corruption * 16);
   for (let i = 0; i < crackCount; i++) {
-    const cx = 120 + seeded(i * 13 + stage.id) * 780;
+    const cx = 180 + seeded(i * 13 + stage.id) * (mapW - 320);
+    const sx = cx - camX;
+    if (sx < -60 || sx > WORLD_W + 60) continue;
     const cy = LANE_Y + 14 + seeded(i * 7) * 90;
+    ctx.save();
+    ctx.translate(sx - cx, 0);
     ctx.globalAlpha = 0.25 + corruption * 0.5;
     ctx.lineWidth = 1.2 + corruption * 1.6;
     ctx.beginPath();
@@ -143,15 +149,18 @@ export function drawBackground(
       ctx.lineTo(px, py);
     }
     ctx.stroke();
+    ctx.restore();
   }
   ctx.restore();
 
-  // Portales demoníacos
-  const portalCount = corruption > 0.25 ? 1 + Math.floor(corruption * 3) : 0;
+  // Portales demoníacos repartidos por el mapa
+  const portalCount = Math.max(2, Math.floor(mapW / 520) + Math.floor(corruption * 3));
   for (let i = 0; i < portalCount; i++) {
-    const px = 560 + i * 130 + Math.sin(time * 0.6 + i) * 8;
+    const px = 560 + i * 300 + Math.sin(time * 0.6 + i) * 8;
+    const sx = px - camX;
+    if (sx < -80 || sx > WORLD_W + 80) continue;
     const py = 150 + (i % 2) * 60;
-    drawPortal(ctx, px, py, 26 + corruption * 16, time + i * 2, stage.palette.accent);
+    drawPortal(ctx, sx, py, 26 + corruption * 16, time + i * 2, stage.palette.accent);
   }
 
   // Motas de corrupción
@@ -176,14 +185,18 @@ function drawSkyline(
   baseY: number,
   minH: number,
   scale: number,
-  seedOffset: number
+  seedOffset: number,
+  offset = 0,
+  mapW = WORLD_W
 ): void {
   const corruption = stage.corruption;
   ctx.globalAlpha = alpha;
-  for (let i = 0; i < 18; i++) {
+  const count = Math.ceil(mapW / 58) + 4;
+  for (let i = 0; i < count; i++) {
     const bw = 34 + seeded(i * 3 + seedOffset) * 46;
     const bh = minH + seeded(i * 7 + seedOffset + stage.id) * 130 * scale;
-    const bx = i * 58 - 30 + seeded(i * 11) * 16;
+    const bx = i * 58 - 30 + seeded(i * 11) * 16 - offset;
+    if (bx < -90 || bx > WORLD_W + 90) continue;
     const by = baseY - bh;
     ctx.fillStyle = `hsl(${258 + (i % 5) * 6} 22% ${8 + (i % 4) * 2}%)`;
     ctx.fillRect(bx, by, bw, bh + 60);
@@ -713,6 +726,66 @@ export function drawEnemySprite(ctx: CanvasRenderingContext2D, e: EnemyRuntime, 
     ctx.arc(e.x, e.y - 44, 5, time * 6, time * 6 + 2.4);
     ctx.stroke();
   }
+}
+
+export function drawBossBar(
+  ctx: CanvasRenderingContext2D,
+  name: string,
+  ratio: number
+): void {
+  const w = 340;
+  const x = WORLD_W / 2 - w / 2;
+  const y = 44;
+  ctx.save();
+  ctx.fillStyle = 'rgba(8,5,15,0.8)';
+  roundRect(ctx, x - 4, y - 4, w + 8, 26, 8);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(255,59,92,0.6)';
+  ctx.lineWidth = 1;
+  roundRect(ctx, x - 4, y - 4, w + 8, 26, 8);
+  ctx.stroke();
+  const grad = ctx.createLinearGradient(x, 0, x + w, 0);
+  grad.addColorStop(0, '#ff3b5c');
+  grad.addColorStop(1, '#b06bff');
+  ctx.fillStyle = grad;
+  roundRect(ctx, x, y, Math.max(0, w * ratio), 12, 6);
+  ctx.fill();
+  ctx.fillStyle = '#ffd9e3';
+  ctx.font = 'bold 10px system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(name.toUpperCase(), WORLD_W / 2, y - 8);
+  ctx.textAlign = 'left';
+  ctx.restore();
+}
+
+export function drawOffscreenMarkers(
+  ctx: CanvasRenderingContext2D,
+  points: Array<{ x: number; y: number; color: string }>,
+  camX: number
+): void {
+  ctx.save();
+  for (const p of points) {
+    const sx = p.x - camX;
+    if (sx >= 24 && sx <= WORLD_W - 24) continue;
+    const left = sx < 24;
+    const ax = left ? 26 : WORLD_W - 26;
+    const ay = Math.max(90, Math.min(WORLD_H - 120, p.y - 26));
+    ctx.globalAlpha = 0.75 + Math.sin(Date.now() / 180) * 0.2;
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    if (left) {
+      ctx.moveTo(ax - 9, ay);
+      ctx.lineTo(ax + 7, ay - 8);
+      ctx.lineTo(ax + 7, ay + 8);
+    } else {
+      ctx.moveTo(ax + 9, ay);
+      ctx.lineTo(ax - 7, ay - 8);
+      ctx.lineTo(ax - 7, ay + 8);
+    }
+    ctx.closePath();
+    ctx.fill();
+  }
+  ctx.restore();
 }
 
 export function drawSummon(ctx: CanvasRenderingContext2D, s: Summon, time: number): void {

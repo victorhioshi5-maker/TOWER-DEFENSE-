@@ -1113,6 +1113,14 @@ p {
   background: radial-gradient(circle at 35% 30%, #e7ffe9, #2fae5f 60%, #0f3d22);
 }
 
+.action-btn.jump {
+  width: 52px;
+  height: 52px;
+  right: 14px;
+  bottom: 168px;
+  background: radial-gradient(circle at 35% 30%, #d8fbff, #2a9fd8 60%, #123a5c);
+}
+
 .action-btn.burst {
   width: 62px;
   height: 62px;

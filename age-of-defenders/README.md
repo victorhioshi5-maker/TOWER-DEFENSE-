@@ -8,7 +8,7 @@ Construido con **Next.js 16 (App Router) + React 19 + Canvas 2D**, export 100% e
 
 ## Características
 
-- **Combate lateral en carril**: controlas al héroe activo (movimiento, combo ×3, esquiva/parry perfecto, 2 habilidades y Burst) mientras el resto del escuadrón pelea con **IA automática según su rol** (Vanguardia, Duelista, Tiradora, Artillera, Arcanista, Invocadora).
+- **Acción side-scroller estilo GrandChase Mobile**: el mapa se desplaza en horizontal con cámara que sigue a tu héroe. Avanzas zona por zona limpiando oleadas, con salto y ataque aéreo, combo ×3 con empuje e hit-stop, esquiva/parry perfecto, 2 habilidades y Burst. El Núcleo queda atrás: si los demonios que se te escapan lo alcanzan, lo atacan — avanzar a interceptar es parte de la estrategia. Cada oleada marca una "zona" nueva en el mapa y la última trae al jefe de la fase con barra de salud propia.
 - **24 fases de la Ciudad** con corrupción demoníaca progresiva (cielo, grietas, portales, niebla y partículas cambian según fase y oleada). Cada fase tiene nombre, jefe y número de oleadas propio.
 - **5 dificultades**: Fácil (3 héroes), Intermedio (4), Difícil (5), Pandemónium (6–7) y **Desastre (6–7 y todos los enemigos son jefes finales)**.
 - **12 Defensores** con arma, elemento(s), Burst único y árbol de habilidades de 3 ramas × 3 nodos: Alise, Aria, Erian, Elian, Nova, Lucia, Dhan, Yuri, Jauren, Seres, Alucia y Mercireless.
@@ -17,7 +17,7 @@ Construido con **Next.js 16 (App Router) + React 19 + Canvas 2D**, export 100% e
 - **Gacha**: 2,000 rubíes por tirada, **+10 pity por tirada, máximo 50** (héroe garantizado al llegar a 50 y el pity se reinicia). Entrega héroes, skins/formas o recursos.
 - **Multi-perfil local**: cada jugador (tú y tus hermanos) tiene su propio oro, rubíes, pity, héroes, skins, escuadrón y progreso, sin pisarse.
 - **Panel Admin** (perfiles creados con el modo Admin): suma rápida de recursos, pity 0–50 en pasos de 10, desbloqueo de los 12 héroes y todas las skins, salto directo a cualquiera de las 24 fases × 5 dificultades, invencibilidad y **matar oleada al instante** (botón MATAR en el HUD).
-- **Controles táctiles**: joystick virtual izquierdo, botones ATK/ESQ/S1/S2/BURST a la derecha y cambio de héroe tocando su retrato. Teclado en escritorio: `WASD` mover, `J` atacar, `K` esquivar, `Q`/`E` habilidades, `Espacio` Burst, `1–7` cambiar héroe, `P` pausa.
+- **Controles táctiles**: joystick virtual izquierdo, botones ATK/ESQ/S1/S2/BURST a la derecha y cambio de héroe tocando su retrato. Teclado en escritorio: `WASD` mover, `J` atacar (combo ×3 con empuje), `L` saltar (con ataque aéreo), `K` esquivar/parry, `Q`/`E` habilidades, `Espacio` Burst, `1–7` cambiar héroe, `P` pausa.
 
 ---
 
