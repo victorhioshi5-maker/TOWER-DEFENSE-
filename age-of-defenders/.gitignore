@@ -42,3 +42,6 @@ npm-debug.log*
 .vscode/*
 !.vscode/extensions.json
 .idea
+
+# generado por next dev
+AGENTS.md

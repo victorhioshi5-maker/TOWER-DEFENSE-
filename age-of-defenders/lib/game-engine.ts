@@ -848,10 +848,10 @@ export class GameEngine {
     this.spawnClock = 0;
     this.spawnQueue = [];
     const disaster = this.difficulty.allBosses;
-    let budget = (3 + this.stage.id * 0.55 + wave * 1.1) * (disaster ? 0.75 : 1);
+    let budget = (4 + this.stage.id * 0.8 + wave * 1.35) * (disaster ? 0.75 : 1);
     const isBossWave = wave === this.totalWaves || wave % 3 === 0;
     const entries: SpawnEntry[] = [];
-    let at = 0.2;
+    let at = 1.0;
 
     if (isBossWave && !disaster) {
       entries.push({ defId: 'boss', at, boss: true });
@@ -874,10 +874,10 @@ export class GameEngine {
       if (cost > budget + 0.9) break;
       entries.push({ defId, at, boss: false });
       budget -= cost;
-      at += 0.55 + Math.random() * 0.35;
+      at += 0.65 + Math.random() * 0.45;
     }
     if (!disaster && entries.length === 0) {
-      entries.push({ defId: 'imp', at: 0.3, boss: false });
+      entries.push({ defId: 'imp', at: 1.0, boss: false });
     }
     entries.sort((a, b) => a.at - b.at);
     this.spawnQueue = entries;
