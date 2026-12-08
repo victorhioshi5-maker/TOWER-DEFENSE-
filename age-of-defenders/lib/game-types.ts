@@ -44,8 +44,12 @@ export interface HeroRuntime {
   iframe: number;
   /** Tiempo desde el inicio de la esquiva (para parry perfecto) */
   dodgeTime: number;
-  /** Altura del salto sobre la banda de suelo */
-  air: number;
+  /** Índice de plataforma bajo los pies (-1 = suelo principal) */
+  onPlatform: number;
+  /** Temporizador para atravesar la plataforma al bajar */
+  dropTimer: number;
+  /** Retardo del joystick para saltar/bajar con el eje vertical */
+  joyLatch: number;
 }
 
 export interface EnemyRuntime {
@@ -74,6 +78,10 @@ export interface EnemyRuntime {
   dead: boolean;
   reachedCore: boolean;
   seed: number;
+  /** Velocidad vertical (caída entre pisos) */
+  vy: number;
+  /** Está cayendo de un piso superior */
+  falling: boolean;
 }
 
 export interface Projectile {
@@ -177,7 +185,8 @@ export function makeHero(def: HeroDef, palette: Palette, x: number, y: number): 
     anim: Math.random() * Math.PI * 2,
     flash: 0, x, y, vx: 0, vy: 0, facing: 1,
     attackAnim: 0, hitAnim: 0, alive: true, respawn: 0, nodeIndex: 0,
-    grounded: true, groundY: y, iframe: 0, dodgeTime: -1, air: 0,
+    grounded: true, groundY: y, iframe: 0, dodgeTime: -1,
+    onPlatform: -1, dropTimer: 0, joyLatch: 0,
   };
   recalcHero(hero);
   return hero;

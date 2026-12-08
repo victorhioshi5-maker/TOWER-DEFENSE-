@@ -1,0 +1,1336 @@
+     1→'use client';
+     2→
+     3→// ---------------------------------------------------------------------------
+     4→// Age of Defenders: Demon Souls — Renderizador (estilo GrandChase).
+     5→// El campo de batalla usa las imágenes REALES de /assets/characters/*.png
+     6→// como sprites de combate. El navegador les recorta el fondo claro una sola
+     7→// vez (procesamiento de la imagen del usuario; el código no dibuja rostros).
+     8→// Los enemigos son símbolos demoníacos abstractos dibujados con formas.
+     9→// ---------------------------------------------------------------------------
+    10→
+    11→import { ELEMENTS, type StageDef } from './data';
+    12→import type { EnemyRuntime, HeroRuntime, Particle, Projectile, Summon } from './game-types';
+    13→
+    14→export const VIEW_W = 960;
+    15→export const VIEW_H = 540;
+    16→export const WORLD_W = 3800;
+    17→export const GROUND_Y = 468;
+    18→export const LANE_MIN = GROUND_Y - 84;
+    19→export const LANE_MAX = GROUND_Y + 26;
+    20→export const CORE_X = 96;
+    21→
+    22→function hash(n: number): number {
+    23→  const s = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+    24→  return s - Math.floor(s);
+    25→}
+    26→
+    27→function lerp(a: number, b: number, t: number): number {
+    28→  return a + (b - a) * t;
+    29→}
+    30→
+    31→export function roundRect(
+    32→  ctx: CanvasRenderingContext2D,
+    33→  x: number,
+    34→  y: number,
+    35→  w: number,
+    36→  h: number,
+    37→  r: number
+    38→): void {
+    39→  const rr = Math.min(r, w / 2, h / 2);
+    40→  ctx.beginPath();
+    41→  ctx.moveTo(x + rr, y);
+    42→  ctx.arcTo(x + w, y, x + w, y + h, rr);
+    43→  ctx.arcTo(x + w, y + h, x, y + h, rr);
+    44→  ctx.arcTo(x, y + h, x, y, rr);
+    45→  ctx.arcTo(x, y, x + w, y, rr);
+    46→  ctx.closePath();
+    47→}
+    48→
+    49→// ---------------------------------------------------------------------------
+    50→// Arte real de los héroes: carga + recorte del fondo claro (una sola vez)
+    51→// ---------------------------------------------------------------------------
+    52→
+    53→const artCache = new Map<string, HTMLCanvasElement | 'missing'>();
+    54→const artPromises = new Map<string, Promise<HTMLCanvasElement | null>>();
+    55→
+    56→export function heroArtKey(heroId: string, skinId: string): string {
+    57→  return `${heroId}|${skinId}`;
+    58→}
+    59→
+    60→function removeFlatBackground(img: HTMLImageElement): HTMLCanvasElement | null {
+    61→  const w = img.naturalWidth;
+    62→  const h = img.naturalHeight;
+    63→  if (!w || !h) return null;
+    64→  const canvas = document.createElement('canvas');
+    65→  canvas.width = w;
+    66→  canvas.height = h;
+    67→  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    68→  if (!ctx) return null;
+    69→  ctx.drawImage(img, 0, 0);
+    70→  // Si el PNG ya trae transparencia (limpieza offline), no se procesa:
+    71→  // re-umbralizar podría comerse partes oscuras del personaje.
+    72→  try {
+    73→    const probe = ctx.getImageData(0, 0, w, 2).data;
+    74→    let transparent = 0;
+    75→    for (let i = 3; i < probe.length; i += 4) if (probe[i] < 200) transparent++;
+    76→    if (transparent > probe.length / 8) return canvas;
+    77→  } catch {
+    78→    /* sin acceso a pixeles: continuar con el recorte clásico */
+    79→  }
+    80→  let data: ImageData;
+    81→  try {
+    82→    data = ctx.getImageData(0, 0, w, h);
+    83→  } catch {
+    84→    return canvas;
+    85→  }
+    86→  const px = data.data;
+    87→  // Color de fondo = mediana del borde (las ilustraciones usan fondo claro liso)
+    88→  const rs: number[] = [];
+    89→  const gs: number[] = [];
+    90→  const bs: number[] = [];
+    91→  const step = Math.max(1, Math.floor(w / 48));
+    92→  const sample = (x: number, y: number) => {
+    93→    const i = (y * w + x) * 4;
+    94→    rs.push(px[i]);
+    95→    gs.push(px[i + 1]);
+    96→    bs.push(px[i + 2]);
+    97→  };
+    98→  for (let x = 0; x < w; x += step) {
+    99→    sample(x, 0);
+   100→    sample(x, h - 1);
+   101→  }
+   102→  for (let y = 0; y < h; y += step) {
+   103→    sample(0, y);
+   104→    sample(w - 1, y);
+   105→  }
+   106→  const med = (arr: number[]) => {
+   107→    arr.sort((a, b) => a - b);
+   108→    return arr[Math.floor(arr.length / 2)];
+   109→  };
+   110→  const br = med(rs);
+   111→  const bg = med(gs);
+   112→  const bb = med(bs);
+   113→  // Flood-fill desde los bordes: solo elimina el fondo CONECTADO al borde,
+   114→  // protegiendo zonas claras del interior (cabello blanco, armaduras).
+   115→  const t0 = 42;
+   116→  const t1 = 96;
+   117→  const visited = new Uint8Array(w * h);
+   118→  const stack: number[] = [];
+   119→  const pushIfBackground = (x: number, y: number) => {
+   120→    const idx = y * w + x;
+   121→    if (visited[idx]) return;
+   122→    const i = idx * 4;
+   123→    const dr = px[i] - br;
+   124→    const dg = px[i + 1] - bg;
+   125→    const db = px[i + 2] - bb;
+   126→    const d = Math.sqrt(dr * dr + dg * dg + db * db);
+   127→    if (d >= t1) return;
+   128→    visited[idx] = 1;
+   129→    px[i + 3] = d < t0 ? 0 : Math.round(((d - t0) / (t1 - t0)) * px[i + 3]);
+   130→    stack.push(idx);
+   131→  };
+   132→  for (let x = 0; x < w; x++) {
+   133→    pushIfBackground(x, 0);
+   134→    pushIfBackground(x, h - 1);
+   135→  }
+   136→  for (let y = 0; y < h; y++) {
+   137→    pushIfBackground(0, y);
+   138→    pushIfBackground(w - 1, y);
+   139→  }
+   140→  while (stack.length > 0) {
+   141→    const idx = stack.pop() as number;
+   142→    const x = idx % w;
+   143→    const y = (idx - x) / w;
+   144→    if (x > 0) pushIfBackground(x - 1, y);
+   145→    if (x < w - 1) pushIfBackground(x + 1, y);
+   146→    if (y > 0) pushIfBackground(x, y - 1);
+   147→    if (y < h - 1) pushIfBackground(x, y + 1);
+   148→  }
+   149→  ctx.putImageData(data, 0, 0);
+   150→  return canvas;
+   151→}
+   152→
+   153→export function loadHeroArt(heroId: string, skinId: string): Promise<HTMLCanvasElement | null> {
+   154→  const key = heroArtKey(heroId, skinId);
+   155→  const cached = artCache.get(key);
+   156→  if (cached === 'missing') return Promise.resolve(null);
+   157→  if (cached) return Promise.resolve(cached);
+   158→  const pending = artPromises.get(key);
+   159→  if (pending) return pending;
+   160→  const src = `/assets/characters/${heroId}${skinId === 'base' ? '' : `-${skinId}`}.png`;
+   161→  const promise = new Promise<HTMLCanvasElement | null>((resolve) => {
+   162→    const img = new Image();
+   163→    img.onload = () => {
+   164→      const processed = removeFlatBackground(img);
+   165→      artCache.set(key, processed ?? 'missing');
+   166→      artPromises.delete(key);
+   167→      resolve(processed);
+   168→    };
+   169→    img.onerror = () => {
+   170→      artCache.set(key, 'missing');
+   171→      artPromises.delete(key);
+   172→      resolve(null);
+   173→    };
+   174→    img.src = src;
+   175→  });
+   176→  artPromises.set(key, promise);
+   177→  return promise;
+   178→}
+   179→
+   180→// ---------------------------------------------------------------------------
+   181→// Sombra y utilidades de dibujo
+   182→// ---------------------------------------------------------------------------
+   183→
+   184→function drawShadow(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, alpha = 0.34): void {
+   185→  ctx.save();
+   186→  ctx.globalAlpha = alpha;
+   187→  ctx.fillStyle = '#02010a';
+   188→  ctx.beginPath();
+   189→  ctx.ellipse(x, y + 6, w, w * 0.3, 0, 0, Math.PI * 2);
+   190→  ctx.fill();
+   191→  ctx.restore();
+   192→}
+   193→
+   194→// ---------------------------------------------------------------------------
+   195→// Héroes: sprite real con animación de combate
+   196→// ---------------------------------------------------------------------------
+   197→
+   198→const HERO_DRAW_H = 128;
+   199→
+   200→export function drawHeroSprite(
+   201→  ctx: CanvasRenderingContext2D,
+   202→  hero: HeroRuntime,
+   203→  t: number,
+   204→  art: HTMLCanvasElement | null,
+   205→  isActive = true
+   206→): void {
+   207→  const el = ELEMENTS[hero.def.elements[0]];
+   208→  const running = Math.abs(hero.vx) > 12;
+   209→  const bob = running ? Math.abs(Math.sin(hero.anim * 11)) * -5 : Math.sin(hero.anim * 2.6) * 2.4;
+   210→  const attack = Math.max(0, hero.attackAnim);
+   211→  const lunging = attack > 0 ? Math.sin(Math.min(1, attack * 3.2) * Math.PI) : 0;
+   212→
+   213→  drawShadow(ctx, hero.x, hero.y, 26, hero.grounded ? 0.34 : 0.18);
+   214→
+   215→  ctx.save();
+   216→  ctx.translate(hero.x, hero.y + bob);
+   217→
+   218→  // Aura de Burst listo
+   219→  if (hero.burstCharge >= 100) {
+   220→    const pulse = 0.6 + Math.sin(t * 6) * 0.4;
+   221→    ctx.save();
+   222→    ctx.globalAlpha = 0.5 + pulse * 0.3;
+   223→    ctx.strokeStyle = el.color;
+   224→    ctx.lineWidth = 3;
+   225→    ctx.beginPath();
+   226→    ctx.ellipse(0, 2, 30 + pulse * 6, 11 + pulse * 2, 0, 0, Math.PI * 2);
+   227→    ctx.stroke();
+   228→    ctx.globalAlpha = 0.22;
+   229→    ctx.fillStyle = el.color;
+   230→    ctx.beginPath();
+   231→    ctx.ellipse(0, 2, 34, 14, 0, 0, Math.PI * 2);
+   232→    ctx.fill();
+   233→    ctx.restore();
+   234→  }
+   235→
+   236→  ctx.scale(hero.facing, 1);
+   237→  if (running) ctx.rotate(Math.sin(hero.anim * 11) * 0.05);
+   238→  if (!hero.grounded) ctx.rotate(-0.08);
+   239→  if (lunging > 0) ctx.translate(lunging * 14, -lunging * 3);
+   240→
+   241→  if (art) {
+   242→    const ratio = art.width / art.height;
+   243→    const h = HERO_DRAW_H;
+   244→    const w = h * ratio;
+   245→    const flash = hero.hitAnim > 0 ? Math.min(1, hero.hitAnim * 4) : 0;
+   246→    if (hero.flash > 0 || hero.hitAnim > 0) {
+   247→      ctx.filter = flash > 0
+   248→        ? `brightness(${1 + flash * 1.4}) saturate(${1 - flash * 0.7})`
+   249→        : 'brightness(1.7)';
+   250→    }
+   251→    if (hero.buffTime > 0) ctx.filter = `brightness(1.15) drop-shadow(0 0 8px ${el.color})`;
+   252→    ctx.drawImage(art, -w * 0.42, -h + 10, w, h);
+   253→    ctx.filter = 'none';
+   254→    if (hero.hitAnim > 0) {
+   255→      ctx.save();
+   256→      ctx.globalCompositeOperation = 'lighter';
+   257→      ctx.globalAlpha = flash * 0.35;
+   258→      ctx.drawImage(art, -w * 0.42, -h + 10, w, h);
+   259→      ctx.restore();
+   260→    }
+   261→  } else {
+   262→    // Sin archivo todavía: marcador abstracto de espíritu (sin rostro)
+   263→    const flick = 0.8 + Math.sin(t * 5 + hero.anim) * 0.2;
+   264→    ctx.save();
+   265→    ctx.translate(0, -34);
+   266→    ctx.globalAlpha = 0.9;
+   267→    ctx.fillStyle = el.color;
+   268→    ctx.shadowColor = el.color;
+   269→    ctx.shadowBlur = 18 * flick;
+   270→    ctx.beginPath();
+   271→    ctx.moveTo(0, -26 * flick);
+   272→    ctx.lineTo(16 * flick, 0);
+   273→    ctx.lineTo(0, 26 * flick);
+   274→    ctx.lineTo(-16 * flick, 0);
+   275→    ctx.closePath();
+   276→    ctx.fill();
+   277→    ctx.shadowBlur = 0;
+   278→    ctx.fillStyle = '#ffffff';
+   279→    ctx.font = '700 15px "Trebuchet MS", sans-serif';
+   280→    ctx.textAlign = 'center';
+   281→    ctx.fillText(el.icon, 0, 5);
+   282→    for (let i = 0; i < 3; i++) {
+   283→      const a = t * 2.4 + (i * Math.PI * 2) / 3;
+   284→      ctx.globalAlpha = 0.7;
+   285→      ctx.fillStyle = el.color;
+   286→      ctx.beginPath();
+   287→      ctx.arc(Math.cos(a) * 24, Math.sin(a) * 10 - 6, 2.4, 0, Math.PI * 2);
+   288→      ctx.fill();
+   289→    }
+   290→    ctx.restore();
+   291→  }
+   292→
+   293→  // Estela de esquiva
+   294→  if (hero.flash > 0.2) {
+   295→    ctx.save();
+   296→    ctx.globalAlpha = hero.flash * 0.4;
+   297→    ctx.filter = 'brightness(2)';
+   298→    if (art) {
+   299→      const ratio = art.width / art.height;
+   300→      const h = HERO_DRAW_H;
+   301→      const w = h * ratio;
+   302→      ctx.drawImage(art, -w * 0.42 - hero.facing * 18, -h + 10, w, h);
+   303→    }
+   304→    ctx.restore();
+   305→  }
+   306→
+   307→  ctx.restore();
+   308→
+   309→  // Nombre y flecha del héroe activo únicamente
+   310→  if (isActive) {
+   311→    ctx.save();
+   312→    ctx.font = '800 11px "Trebuchet MS", sans-serif';
+   313→    ctx.textAlign = 'center';
+   314→    const nm = hero.def.name.toUpperCase();
+   315→    ctx.fillStyle = 'rgba(2,1,8,0.6)';
+   316→    const tw = ctx.measureText(nm).width;
+   317→    roundRect(ctx, hero.x - tw / 2 - 7, hero.y - HERO_DRAW_H - 26, tw + 14, 16, 8);
+   318→    ctx.fill();
+   319→    ctx.fillStyle = '#ffe08a';
+   320→    ctx.fillText(nm, hero.x, hero.y - HERO_DRAW_H - 14);
+   321→    ctx.beginPath();
+   322→    ctx.moveTo(hero.x - 5, hero.y - HERO_DRAW_H - 9);
+   323→    ctx.lineTo(hero.x + 5, hero.y - HERO_DRAW_H - 9);
+   324→    ctx.lineTo(hero.x, hero.y - HERO_DRAW_H - 3);
+   325→    ctx.closePath();
+   326→    ctx.fill();
+   327→    ctx.restore();
+   328→  }
+   329→}
+   330→
+   331→// ---------------------------------------------------------------------------
+   332→// Enemigos: demonios abstractos animados
+   333→// ---------------------------------------------------------------------------
+   334→
+   335→export function drawEnemySprite(ctx: CanvasRenderingContext2D, e: EnemyRuntime, t: number): void {
+   336→  const walk = Math.sin(t * 9 + e.seed * 40);
+   337→  const bodyColor = e.hitFlash > 0 ? '#ffffff' : e.color;
+   338→  const darkColor = e.hitFlash > 0 ? '#ffd6de' : shade(e.color, -0.42);
+   339→  const glowColor = e.hitFlash > 0 ? '#ffffff' : '#ffe08a';
+   340→  const s = e.size / 22;
+   341→
+   342→  drawShadow(ctx, e.x, e.y, e.size * 1.15, e.flying ? 0.16 : 0.3);
+   343→
+   344→  ctx.save();
+   345→  ctx.translate(e.x, e.y);
+   346→  ctx.scale(e.facing, 1);
+   347→
+   348→  switch (e.defId) {
+   349→    case 'imp': {
+   350→      const flap = Math.sin(t * 16 + e.seed * 30);
+   351→      // alas
+   352→      ctx.fillStyle = darkColor;
+   353→      for (const dir of [-1, 1]) {
+   354→        ctx.save();
+   355→        ctx.translate(-4 * s, -26 * s);
+   356→        ctx.rotate(dir * (0.5 + flap * 0.35));
+   357→        ctx.beginPath();
+   358→        ctx.ellipse(0, -6 * s, 5 * s, 13 * s, 0, 0, Math.PI * 2);
+   359→        ctx.fill();
+   360→        ctx.restore();
+   361→      }
+   362→      // piernas
+   363→      ctx.strokeStyle = darkColor;
+   364→      ctx.lineWidth = 3.4 * s;
+   365→      for (const off of [-5, 5]) {
+   366→        ctx.beginPath();
+   367→        ctx.moveTo(off * s, -12 * s);
+   368→        ctx.lineTo(off * s + walk * 4 * s, 0);
+   369→        ctx.stroke();
+   370→      }
+   371→      // cuerpo
+   372→      ctx.fillStyle = bodyColor;
+   373→      ctx.beginPath();
+   374→      ctx.ellipse(0, -20 * s + walk * s, 11 * s, 12 * s, 0, 0, Math.PI * 2);
+   375→      ctx.fill();
+   376→      // cuernos
+   377→      ctx.strokeStyle = '#2a1018';
+   378→      ctx.lineWidth = 3 * s;
+   379→      ctx.beginPath();
+   380→      ctx.moveTo(-6 * s, -29 * s);
+   381→      ctx.quadraticCurveTo(-9 * s, -36 * s, -4 * s, -37 * s);
+   382→      ctx.moveTo(6 * s, -29 * s);
+   383→      ctx.quadraticCurveTo(9 * s, -36 * s, 4 * s, -37 * s);
+   384→      ctx.stroke();
+   385→      // ojos
+   386→      ctx.fillStyle = glowColor;
+   387→      ctx.beginPath();
+   388→      ctx.arc(-4 * s, -22 * s, 2.2 * s, 0, Math.PI * 2);
+   389→      ctx.arc(4 * s, -22 * s, 2.2 * s, 0, Math.PI * 2);
+   390→      ctx.fill();
+   391→      // cola
+   392→      ctx.strokeStyle = bodyColor;
+   393→      ctx.lineWidth = 2.6 * s;
+   394→      ctx.beginPath();
+   395→      ctx.moveTo(-8 * s, -16 * s);
+   396→      ctx.quadraticCurveTo(-16 * s, -12 * s, -13 * s, -4 * s);
+   397→      ctx.stroke();
+   398→      break;
+   399→    }
+   400→    case 'stalker': {
+   401→      const sway = Math.sin(t * 7 + e.seed * 20) * 2;
+   402→      ctx.fillStyle = bodyColor;
+   403→      // cuerpo encorvado
+   404→      ctx.beginPath();
+   405→      ctx.moveTo(-9 * s, 0);
+   406→      ctx.quadraticCurveTo(-12 * s, -34 * s + sway, 0, -40 * s);
+   407→      ctx.quadraticCurveTo(12 * s, -34 * s + sway, 9 * s, 0);
+   408→      ctx.closePath();
+   409→      ctx.fill();
+   410→      // pinchos
+   411→      ctx.strokeStyle = darkColor;
+   412→      ctx.lineWidth = 2.6 * s;
+   413→      for (let i = 0; i < 3; i++) {
+   414→        ctx.beginPath();
+   415→        ctx.moveTo(-6 * s + i * 6 * s, -30 * s + sway);
+   416→        ctx.lineTo(-4 * s + i * 6 * s, -44 * s - i * 3 * s);
+   417→        ctx.stroke();
+   418→      }
+   419→      // garras
+   420→      ctx.strokeStyle = glowColor;
+   421→      ctx.lineWidth = 2.2 * s;
+   422→      ctx.beginPath();
+   423→      ctx.moveTo(8 * s, -26 * s);
+   424→      ctx.lineTo(16 * s, -20 * s + walk * 3 * s);
+   425→      ctx.stroke();
+   426→      // ojo único
+   427→      ctx.fillStyle = glowColor;
+   428→      ctx.beginPath();
+   429→      ctx.ellipse(2 * s, -34 * s + sway, 3.4 * s, 2.4 * s, 0, 0, Math.PI * 2);
+   430→      ctx.fill();
+   431→      break;
+   432→    }
+   433→    case 'brute': {
+   434→      const breathe = Math.sin(t * 3.4 + e.seed * 15) * 1.6;
+   435→      // piernas toscas
+   436→      ctx.fillStyle = darkColor;
+   437→      ctx.fillRect(-12 * s, -14 * s, 9 * s, 14 * s + walk * 2 * s);
+   438→      ctx.fillRect(3 * s, -14 * s, 9 * s, 14 * s - walk * 2 * s);
+   439→      // cuerpo rocoso
+   440→      ctx.fillStyle = bodyColor;
+   441→      ctx.beginPath();
+   442→      ctx.moveTo(-16 * s, -12 * s);
+   443→      ctx.quadraticCurveTo(-20 * s, -34 * s + breathe, -6 * s, -40 * s + breathe);
+   444→      ctx.quadraticCurveTo(12 * s, -46 * s + breathe, 17 * s, -30 * s + breathe);
+   445→      ctx.quadraticCurveTo(20 * s, -10 * s, 12 * s, -10 * s);
+   446→      ctx.closePath();
+   447→      ctx.fill();
+   448→      // grietas brillantes
+   449→      ctx.strokeStyle = ELEMENTS[e.element].color;
+   450→      ctx.globalAlpha = 0.85;
+   451→      ctx.lineWidth = 2 * s;
+   452→      ctx.beginPath();
+   453→      ctx.moveTo(-6 * s, -32 * s);
+   454→      ctx.lineTo(-2 * s, -24 * s);
+   455→      ctx.lineTo(-7 * s, -16 * s);
+   456→      ctx.moveTo(6 * s, -34 * s);
+   457→      ctx.lineTo(9 * s, -24 * s);
+   458→      ctx.stroke();
+   459→      ctx.globalAlpha = 1;
+   460→      // ojos pequeños hundidos
+   461→      ctx.fillStyle = glowColor;
+   462→      ctx.beginPath();
+   463→      ctx.arc(2 * s, -36 * s + breathe, 2 * s, 0, Math.PI * 2);
+   464→      ctx.arc(9 * s, -34 * s + breathe, 2 * s, 0, Math.PI * 2);
+   465→      ctx.fill();
+   466→      break;
+   467→    }
+   468→    case 'caster': {
+   469→      const hover = Math.sin(t * 3 + e.seed * 25) * 4;
+   470→      ctx.translate(0, hover);
+   471→      // círculo mágico
+   472→      ctx.save();
+   473→      ctx.globalAlpha = 0.5;
+   474→      ctx.strokeStyle = ELEMENTS[e.element].color;
+   475→      ctx.lineWidth = 1.6;
+   476→      ctx.beginPath();
+   477→      ctx.ellipse(0, 8, 20 * s, 7 * s, 0, 0, Math.PI * 2);
+   478→      ctx.stroke();
+   479→      ctx.rotate(t * 2);
+   480→      ctx.beginPath();
+   481→      ctx.rect(-12 * s, -12 * s, 24 * s, 24 * s);
+   482→      ctx.stroke();
+   483→      ctx.restore();
+   484→      // alas
+   485→      ctx.fillStyle = darkColor;
+   486→      const flap = Math.sin(t * 12 + e.seed * 30);
+   487→      for (const dir of [-1, 1]) {
+   488→        ctx.save();
+   489→        ctx.translate(0, -30 * s);
+   490→        ctx.rotate(dir * (0.4 + flap * 0.3));
+   491→        ctx.beginPath();
+   492→        ctx.ellipse(dir * 12 * s, -4 * s, 14 * s, 5 * s, 0, 0, Math.PI * 2);
+   493→        ctx.fill();
+   494→        ctx.restore();
+   495→      }
+   496→      // ojo gigante
+   497→      ctx.fillStyle = bodyColor;
+   498→      ctx.beginPath();
+   499→      ctx.ellipse(0, -26 * s, 13 * s, 15 * s, 0, 0, Math.PI * 2);
+   500→      ctx.fill();
+   501→      ctx.fillStyle = '#f8f4ff';
+   502→      ctx.beginPath();
+   503→      ctx.ellipse(0, -26 * s, 8 * s, 9 * s, 0, 0, Math.PI * 2);
+   504→      ctx.fill();
+   505→      ctx.fillStyle = ELEMENTS[e.element].color;
+   506→      ctx.beginPath();
+   507→      ctx.arc(0, -26 * s, 4.4 * s, 0, Math.PI * 2);
+   508→      ctx.fill();
+   509→      ctx.fillStyle = '#0a0410';
+   510→      ctx.beginPath();
+   511→      ctx.arc(0, -26 * s, 2 * s, 0, Math.PI * 2);
+   512→      ctx.fill();
+   513→      // pestañas/tentáculos
+   514→      ctx.strokeStyle = darkColor;
+   515→      ctx.lineWidth = 2 * s;
+   516→      for (let i = 0; i < 4; i++) {
+   517→        const a = -0.6 + i * 0.4 + Math.sin(t * 6 + i) * 0.1;
+   518→        ctx.beginPath();
+   519→        ctx.moveTo(Math.cos(a - Math.PI) * 11 * s, -26 * s + Math.sin(a - Math.PI) * 12 * s);
+   520→        ctx.lineTo(Math.cos(a - Math.PI) * 17 * s, -26 * s + Math.sin(a - Math.PI) * 19 * s);
+   521→        ctx.stroke();
+   522→      }
+   523→      break;
+   524→    }
+   525→    default: {
+   526→      // jefe: demonio coronado con alas y aura
+   527→      const breathe = Math.sin(t * 3 + e.seed * 10) * 2;
+   528→      const flap = Math.sin(t * 8 + e.seed * 20);
+   529→      ctx.save();
+   530→      ctx.globalAlpha = 0.24;
+   531→      ctx.fillStyle = ELEMENTS[e.element].color;
+   532→      ctx.beginPath();
+   533→      ctx.arc(0, -34 * s, 34 * s, 0, Math.PI * 2);
+   534→      ctx.fill();
+   535→      ctx.restore();
+   536→      // alas grandes
+   537→      ctx.fillStyle = darkColor;
+   538→      for (const dir of [-1, 1]) {
+   539→        ctx.save();
+   540→        ctx.translate(0, -52 * s);
+   541→        ctx.rotate(dir * (0.35 + flap * 0.22));
+   542→        ctx.beginPath();
+   543→        ctx.moveTo(0, 0);
+   544→        ctx.quadraticCurveTo(dir * 30 * s, -26 * s, dir * 38 * s, 4 * s);
+   545→        ctx.quadraticCurveTo(dir * 22 * s, 8 * s, 0, 8 * s);
+   546→        ctx.closePath();
+   547→        ctx.fill();
+   548→        ctx.restore();
+   549→      }
+   550→      // piernas
+   551→      ctx.strokeStyle = darkColor;
+   552→      ctx.lineWidth = 5 * s;
+   553→      for (const off of [-8, 8]) {
+   554→        ctx.beginPath();
+   555→        ctx.moveTo(off * s, -24 * s);
+   556→        ctx.lineTo(off * s + walk * 3 * s, 0);
+   557→        ctx.stroke();
+   558→      }
+   559→      // torso
+   560→      ctx.fillStyle = bodyColor;
+   561→      ctx.beginPath();
+   562→      ctx.moveTo(-13 * s, -22 * s);
+   563→      ctx.quadraticCurveTo(-17 * s, -52 * s + breathe, 0, -58 * s + breathe);
+   564→      ctx.quadraticCurveTo(17 * s, -52 * s + breathe, 13 * s, -22 * s);
+   565→      ctx.closePath();
+   566→      ctx.fill();
+   567→      // cuernos coronados
+   568→      ctx.strokeStyle = '#1a0a12';
+   569→      ctx.lineWidth = 3.4 * s;
+   570→      ctx.beginPath();
+   571→      ctx.moveTo(-7 * s, -56 * s + breathe);
+   572→      ctx.quadraticCurveTo(-14 * s, -70 * s, -5 * s, -72 * s);
+   573→      ctx.moveTo(7 * s, -56 * s + breathe);
+   574→      ctx.quadraticCurveTo(14 * s, -70 * s, 5 * s, -72 * s);
+   575→      ctx.stroke();
+   576→      // ojos ardientes
+   577→      ctx.fillStyle = glowColor;
+   578→      ctx.save();
+   579→      ctx.shadowColor = glowColor;
+   580→      ctx.shadowBlur = 10;
+   581→      ctx.beginPath();
+   582→      ctx.arc(-5 * s, -50 * s + breathe, 2.6 * s, 0, Math.PI * 2);
+   583→      ctx.arc(5 * s, -50 * s + breathe, 2.6 * s, 0, Math.PI * 2);
+   584→      ctx.fill();
+   585→      ctx.restore();
+   586→      break;
+   587→    }
+   588→  }
+   589→  ctx.restore();
+   590→
+   591→  // barra de vida (estilo GrandChase: verde)
+   592→  if (e.hp < e.maxHp) {
+   593→    const w = e.boss ? 64 : 40;
+   594→    const pct = Math.max(0, e.hp / e.maxHp);
+   595→    const yy = e.y - (e.flying ? 66 : e.boss ? 92 : 58) - (e.defId === 'caster' ? 8 : 0);
+   596→    ctx.save();
+   597→    ctx.fillStyle = 'rgba(4,2,10,0.72)';
+   598→    roundRect(ctx, e.x - w / 2 - 2, yy - 5, w + 4, 8, 3);
+   599→    ctx.fill();
+   600→    ctx.fillStyle = pct > 0.5 ? '#7dff8a' : pct > 0.25 ? '#ffd166' : '#ff4d6d';
+   601→    roundRect(ctx, e.x - w / 2, yy - 3.4, Math.max(1, w * pct), 4.8, 2);
+   602→    ctx.fill();
+   603→    ctx.restore();
+   604→  }
+   605→
+   606→  // aturdido: estrellas orbitando
+   607→  if (e.stun > 0) {
+   608→    for (let i = 0; i < 3; i++) {
+   609→      const a = t * 5 + (i * Math.PI * 2) / 3;
+   610→      const sx = e.x + Math.cos(a) * 16;
+   611→      const sy = e.y - (e.boss ? 96 : 62) + Math.sin(a) * 6;
+   612→      ctx.fillStyle = '#ffd166';
+   613→      ctx.font = '700 12px sans-serif';
+   614→      ctx.textAlign = 'center';
+   615→      ctx.fillText('★', sx, sy);
+   616→    }
+   617→  }
+   618→  // veneno
+   619→  if (e.dot) {
+   620→    ctx.fillStyle = 'rgba(125,255,106,0.8)';
+   621→    for (let i = 0; i < 3; i++) {
+   622→      const a = t * 4 + i * 2.1;
+   623→      ctx.beginPath();
+   624→      ctx.arc(e.x + Math.cos(a) * 14, e.y - 20 + Math.sin(a) * 8, 2.2, 0, Math.PI * 2);
+   625→      ctx.fill();
+   626→    }
+   627→  }
+   628→}
+   629→
+   630→function shade(hex: string, amount: number): string {
+   631→  const m = hex.replace('#', '');
+   632→  const num = parseInt(m.length === 3 ? m.split('').map((c) => c + c).join('') : m, 16);
+   633→  const r = Math.max(0, Math.min(255, ((num >> 16) & 255) + Math.round(255 * amount)));
+   634→  const g = Math.max(0, Math.min(255, ((num >> 8) & 255) + Math.round(255 * amount)));
+   635→  const b = Math.max(0, Math.min(255, (num & 255) + Math.round(255 * amount)));
+   636→  return `rgb(${r},${g},${b})`;
+   637→}
+   638→
+   639→// ---------------------------------------------------------------------------
+   640→// Invocados, proyectiles y partículas
+   641→// ---------------------------------------------------------------------------
+   642→
+   643→export function drawSummon(ctx: CanvasRenderingContext2D, s: Summon, t: number): void {
+   644→  const pulse = 0.85 + Math.sin(t * 7 + s.x) * 0.15;
+   645→  ctx.save();
+   646→  ctx.globalAlpha = Math.min(1, s.life / 0.6);
+   647→  ctx.fillStyle = s.color;
+   648→  ctx.shadowColor = s.color;
+   649→  ctx.shadowBlur = 14;
+   650→  ctx.beginPath();
+   651→  ctx.arc(s.x, s.y - 26, 8 * pulse, 0, Math.PI * 2);
+   652→  ctx.fill();
+   653→  ctx.shadowBlur = 0;
+   654→  ctx.fillStyle = 'rgba(255,255,255,0.9)';
+   655→  ctx.beginPath();
+   656→  ctx.arc(s.x - 2, s.y - 29, 2.6, 0, Math.PI * 2);
+   657→  ctx.fill();
+   658→  const a = t * 4 + s.x;
+   659→  ctx.fillStyle = s.color;
+   660→  ctx.globalAlpha *= 0.7;
+   661→  ctx.beginPath();
+   662→  ctx.arc(s.x + Math.cos(a) * 13, s.y - 30 + Math.sin(a) * 5, 2, 0, Math.PI * 2);
+   663→  ctx.fill();
+   664→  ctx.restore();
+   665→}
+   666→
+   667→export function drawProjectileSprite(ctx: CanvasRenderingContext2D, p: Projectile): void {
+   668→  ctx.save();
+   669→  ctx.translate(p.x, p.y);
+   670→  const ang = Math.atan2(p.vy, p.vx);
+   671→  ctx.rotate(ang);
+   672→  // estela
+   673→  ctx.globalAlpha = 0.4;
+   674→  ctx.fillStyle = p.color;
+   675→  ctx.beginPath();
+   676→  ctx.moveTo(-p.radius * 3.2, 0);
+   677→  ctx.lineTo(0, -p.radius * 0.7);
+   678→  ctx.lineTo(0, p.radius * 0.7);
+   679→  ctx.closePath();
+   680→  ctx.fill();
+   681→  ctx.globalAlpha = 1;
+   682→  ctx.shadowColor = p.color;
+   683→  ctx.shadowBlur = 10;
+   684→  // naipe (cartas giratorias) vs orbe
+   685→  if (p.element === 'summon') {
+   686→    ctx.fillStyle = '#fff6fa';
+   687→    ctx.fillRect(-p.radius, -p.radius * 1.4, p.radius * 2, p.radius * 2.8);
+   688→    ctx.fillStyle = p.color;
+   689→    ctx.fillRect(-p.radius * 0.7, -p.radius * 1.1, p.radius * 1.4, p.radius * 2.2);
+   690→  } else {
+   691→    ctx.fillStyle = p.color;
+   692→    ctx.beginPath();
+   693→    ctx.arc(0, 0, p.radius, 0, Math.PI * 2);
+   694→    ctx.fill();
+   695→    ctx.fillStyle = 'rgba(255,255,255,0.85)';
+   696→    ctx.beginPath();
+   697→    ctx.arc(-p.radius * 0.25, -p.radius * 0.3, p.radius * 0.4, 0, Math.PI * 2);
+   698→    ctx.fill();
+   699→  }
+   700→  ctx.restore();
+   701→}
+   702→
+   703→export function drawParticle(ctx: CanvasRenderingContext2D, p: Particle): void {
+   704→  const lifeRatio = Math.max(0, p.life / p.maxLife);
+   705→  ctx.save();
+   706→  ctx.globalAlpha = Math.min(1, lifeRatio * 1.6);
+   707→  if (p.kind === 'text') {
+   708→    ctx.font = `${p.angle && p.angle > 0 ? 800 : 700} ${p.angle && p.angle > 0 ? 17 : 13}px "Trebuchet MS", sans-serif`;
+   709→    ctx.textAlign = 'center';
+   710→    ctx.lineWidth = 3;
+   711→    ctx.strokeStyle = 'rgba(2,1,8,0.85)';
+   712→    ctx.strokeText(p.text ?? '', p.x, p.y);
+   713→    ctx.fillStyle = p.color;
+   714→    ctx.fillText(p.text ?? '', p.x, p.y);
+   715→  } else if (p.kind === 'ring') {
+   716→    ctx.strokeStyle = p.color;
+   717→    ctx.lineWidth = 3.4;
+   718→    ctx.beginPath();
+   719→    ctx.arc(p.x, p.y, p.size * (1 - lifeRatio) * 2.6 + 4, 0, Math.PI * 2);
+   720→    ctx.stroke();
+   721→  } else if (p.kind === 'slash') {
+   722→    ctx.strokeStyle = p.color;
+   723→    ctx.lineWidth = 3;
+   724→    ctx.rotate(p.angle ?? 0);
+   725→    ctx.beginPath();
+   726→    ctx.arc(0, 0, p.size, -0.7, 0.7);
+   727→    ctx.stroke();
+   728→  } else if (p.kind === 'smoke') {
+   729→    ctx.globalAlpha *= 0.34;
+   730→    ctx.fillStyle = p.color;
+   731→    ctx.beginPath();
+   732→    ctx.arc(p.x, p.y, p.size * (1.6 - lifeRatio), 0, Math.PI * 2);
+   733→    ctx.fill();
+   734→  } else {
+   735→    ctx.fillStyle = p.color;
+   736→    ctx.shadowColor = p.color;
+   737→    ctx.shadowBlur = 6;
+   738→    ctx.beginPath();
+   739→    ctx.arc(p.x, p.y, Math.max(0.6, p.size * lifeRatio), 0, Math.PI * 2);
+   740→    ctx.fill();
+   741→  }
+   742→  ctx.restore();
+   743→}
+   744→
+   745→// ---------------------------------------------------------------------------
+   746→// Núcleo, portal y fondo con scroll parallax
+   747→// ---------------------------------------------------------------------------
+   748→
+   749→export function drawCore(
+   750→  ctx: CanvasRenderingContext2D,
+   751→  ratio: number,
+   752→  t: number,
+   753→  invincible: boolean
+   754→): void {
+   755→  const x = CORE_X;
+   756→  const baseY = GROUND_Y + 8;
+   757→  const pulse = 0.9 + Math.sin(t * 3) * 0.1;
+   758→  const color = invincible ? '#ffd166' : ratio > 0.5 ? '#7de3ff' : ratio > 0.25 ? '#ffd166' : '#ff4d6d';
+   759→
+   760→  drawShadow(ctx, x, baseY, 34, 0.4);
+   761→
+   762→  // pedestal
+   763→  ctx.fillStyle = '#181226';
+   764→  roundRect(ctx, x - 26, baseY - 12, 52, 16, 5);
+   765→  ctx.fill();
+   766→  ctx.fillStyle = '#241a3a';
+   767→  roundRect(ctx, x - 20, baseY - 18, 40, 10, 4);
+   768→  ctx.fill();
+   769→
+   770→  // cristal
+   771→  ctx.save();
+   772→  ctx.translate(x, baseY - 52);
+   773→  ctx.rotate(Math.sin(t * 1.4) * 0.05);
+   774→  ctx.scale(pulse, pulse);
+   775→  ctx.fillStyle = color;
+   776→  ctx.globalAlpha = 0.92;
+   777→  ctx.shadowColor = color;
+   778→  ctx.shadowBlur = 26;
+   779→  ctx.beginPath();
+   780→  ctx.moveTo(0, -40);
+   781→  ctx.lineTo(17, -8);
+   782→  ctx.lineTo(9, 30);
+   783→  ctx.lineTo(-9, 30);
+   784→  ctx.lineTo(-17, -8);
+   785→  ctx.closePath();
+   786→  ctx.fill();
+   787→  ctx.shadowBlur = 0;
+   788→  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+   789→  ctx.beginPath();
+   790→  ctx.moveTo(-6, -22);
+   791→  ctx.lineTo(2, -10);
+   792→  ctx.lineTo(-4, 4);
+   793→  ctx.lineTo(-11, -10);
+   794→  ctx.closePath();
+   795→  ctx.fill();
+   796→  ctx.restore();
+   797→
+   798→  // anillo de vida
+   799→  ctx.save();
+   800→  ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+   801→  ctx.lineWidth = 4;
+   802→  ctx.beginPath();
+   803→  ctx.arc(x, baseY - 52, 34, 0, Math.PI * 2);
+   804→  ctx.stroke();
+   805→  ctx.strokeStyle = color;
+   806→  ctx.beginPath();
+   807→  ctx.arc(x, baseY - 52, 34, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0, ratio));
+   808→  ctx.stroke();
+   809→  ctx.restore();
+   810→
+   811→  if (invincible) {
+   812→    ctx.save();
+   813→    ctx.globalAlpha = 0.3 + Math.sin(t * 5) * 0.12;
+   814→    ctx.strokeStyle = '#ffd166';
+   815→    ctx.lineWidth = 2.4;
+   816→    ctx.beginPath();
+   817→    ctx.arc(x, baseY - 46, 48, 0, Math.PI * 2);
+   818→    ctx.stroke();
+   819→    ctx.restore();
+   820→  }
+   821→}
+   822→
+   823→export function drawPortal(ctx: CanvasRenderingContext2D, x: number, t: number, open: boolean): void {
+   824→  const y = GROUND_Y - 40;
+   825→  ctx.save();
+   826→  ctx.translate(x, y);
+   827→  // grieta vertical
+   828→  ctx.strokeStyle = 'rgba(255,80,140,0.75)';
+   829→  ctx.lineWidth = 3;
+   830→  ctx.beginPath();
+   831→  ctx.moveTo(0, -84);
+   832→  for (let i = 0; i <= 6; i++) {
+   833→    const yy = -84 + i * 14;
+   834→    ctx.lineTo(Math.sin(i * 2.7 + t) * 5, yy);
+   835→  }
+   836→  ctx.stroke();
+   837→  if (open) {
+   838→    const r = 44 + Math.sin(t * 5) * 5;
+   839→    ctx.globalAlpha = 0.5;
+   840→    const g = ctx.createRadialGradient(0, -40, 4, 0, -40, r);
+   841→    g.addColorStop(0, 'rgba(176,107,255,0.95)');
+   842→    g.addColorStop(0.55, 'rgba(90,30,150,0.6)');
+   843→    g.addColorStop(1, 'rgba(20,6,40,0)');
+   844→    ctx.fillStyle = g;
+   845→    ctx.beginPath();
+   846→    ctx.ellipse(0, -40, r * 0.7, r, 0, 0, Math.PI * 2);
+   847→    ctx.fill();
+   848→    ctx.globalAlpha = 0.85;
+   849→    ctx.strokeStyle = '#c9a0ff';
+   850→    ctx.lineWidth = 2.4;
+   851→    for (let i = 0; i < 3; i++) {
+   852→      const rr = r * (0.4 + i * 0.2);
+   853→      const a0 = t * (2 + i) % (Math.PI * 2);
+   854→      ctx.beginPath();
+   855→      ctx.ellipse(0, -40, rr * 0.55, rr, 0, a0, a0 + Math.PI * 1.2);
+   856→      ctx.stroke();
+   857→    }
+   858→    for (let i = 0; i < 5; i++) {
+   859→      const a = t * 3 + i * 1.26;
+   860→      ctx.fillStyle = 'rgba(255,180,255,0.85)';
+   861→      ctx.beginPath();
+   862→      ctx.arc(Math.cos(a) * 20, -40 + Math.sin(a) * 34, 2, 0, Math.PI * 2);
+   863→      ctx.fill();
+   864→    }
+   865→  }
+   866→  ctx.restore();
+   867→}
+   868→
+   869→export function drawBackground(
+   870→  ctx: CanvasRenderingContext2D,
+   871→  stage: StageDef,
+   872→  t: number,
+   873→  camX: number
+   874→): void {
+   875→  const corruption = stage.corruption;
+   876→  // cielo
+   877→  const sky = ctx.createLinearGradient(0, 0, 0, VIEW_H);
+   878→  sky.addColorStop(0, shade(stage.palette.sky, 0.06));
+   879→  sky.addColorStop(0.55, stage.palette.sky);
+   880→  sky.addColorStop(0.82, shade(stage.palette.sky, -0.16));
+   881→  sky.addColorStop(1, '#0a0512');
+   882→  ctx.fillStyle = sky;
+   883→  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+   884→
+   885→  // bandas de nebulosa (dos halos anchos que derivan lento)
+   886→  for (let i = 0; i < 2; i++) {
+   887→    const nx = ((i * 620 - camX * 0.05 + t * (i === 0 ? 6 : -4)) % (VIEW_W + 500) + VIEW_W + 500) % (VIEW_W + 500) - 250;
+   888→    const ny = 120 + i * 90;
+   889→    const g = ctx.createRadialGradient(nx, ny, 10, nx, ny, 260);
+   890→    g.addColorStop(0, i === 0 ? 'rgba(176,107,255,0.20)' : 'rgba(80,180,255,0.14)');
+   891→    g.addColorStop(1, 'rgba(0,0,0,0)');
+   892→    ctx.fillStyle = g;
+   893→    ctx.fillRect(nx - 260, ny - 260, 520, 520);
+   894→  }
+   895→
+   896→  // estrellas
+   897→  for (let i = 0; i < 60; i++) {
+   898→    const sx = (hash(i * 7.3) * 1400 - camX * 0.04) % VIEW_W;
+   899→    const x = sx < 0 ? sx + VIEW_W : sx;
+   900→    const y = hash(i * 3.1) * 230;
+   901→    const tw = 0.4 + hash(i * 9.7) * 0.6;
+   902→    ctx.globalAlpha = (0.4 + Math.sin(t * 1.6 + i) * 0.28) * tw;
+   903→    ctx.fillStyle = i % 7 === 0 ? '#9fdcff' : '#efe6ff';
+   904→    ctx.fillRect(x, y, 1.8, 1.8);
+   905→  }
+   906→  ctx.globalAlpha = 1;
+   907→
+   908→  // luna sangrienta con halo doble
+   909→  const moonX = 760 - camX * 0.03;
+   910→  const moonY = 96;
+   911→  const mg = ctx.createRadialGradient(moonX, moonY, 12, moonX, moonY, 120);
+   912→  mg.addColorStop(0, 'rgba(255,120,140,0.42)');
+   913→  mg.addColorStop(0.5, 'rgba(255,120,160,0.13)');
+   914→  mg.addColorStop(1, 'rgba(255,120,140,0)');
+   915→  ctx.fillStyle = mg;
+   916→  ctx.beginPath();
+   917→  ctx.arc(moonX, moonY, 120, 0, Math.PI * 2);
+   918→  ctx.fill();
+   919→  ctx.strokeStyle = 'rgba(255,170,180,0.28)';
+   920→  ctx.lineWidth = 1.4;
+   921→  ctx.beginPath();
+   922→  ctx.arc(moonX, moonY, 58 + Math.sin(t * 1.2) * 3, 0, Math.PI * 2);
+   923→  ctx.stroke();
+   924→  ctx.fillStyle = corruption > 0.5 ? '#ffb3ad' : '#f7dcff';
+   925→  ctx.beginPath();
+   926→  ctx.arc(moonX, moonY, 36, 0, Math.PI * 2);
+   927→  ctx.fill();
+   928→  ctx.fillStyle = 'rgba(120,20,60,0.35)';
+   929→  ctx.beginPath();
+   930→  ctx.arc(moonX - 9, moonY - 7, 7, 0, Math.PI * 2);
+   931→  ctx.arc(moonX + 10, moonY + 8, 5, 0, Math.PI * 2);
+   932→  ctx.fill();
+   933→
+   934→  // capa lejana: skyline
+   935→  drawSkyline(ctx, camX * 0.16, 300, 118, shade(stage.palette.sky, -0.5), 0.75, 0);
+   936→  // capa media: edificios rotos con ventanas neón
+   937→  drawSkyline(ctx, camX * 0.38 + 60, 360, 170, shade(stage.palette.sky, -0.66), 0.95 + corruption * 0.5, corruption);
+   938→  // venas de corrupción en capa media
+   939→  ctx.strokeStyle = stage.palette.accent;
+   940→  ctx.globalAlpha = 0.3 + corruption * 0.35;
+   941→  ctx.lineWidth = 2;
+   942→  for (let i = 0; i < 9; i++) {
+   943→    const bx = ((hash(i * 5.5) * 2600 - camX * 0.38) % 1400 + 1400) % 1400 - 200;
+   944→    const bh = 170 * (0.55 + hash(i * 2.2) * 0.5);
+   945→    const by = 360 - bh;
+   946→    ctx.beginPath();
+   947→    ctx.moveTo(bx + 20, by + bh * 0.3);
+   948→    ctx.quadraticCurveTo(bx + 34, by + bh * 0.6, bx + 12, by + bh);
+   949→    ctx.stroke();
+   950→  }
+   951→  ctx.globalAlpha = 1;
+   952→
+   953→  // niebla en dos bandas que derivan
+   954→  for (let i = 0; i < 2; i++) {
+   955→    const fy = 250 + i * 60;
+   956→    ctx.save();
+   957→    ctx.globalAlpha = 0.34 - i * 0.1;
+   958→    ctx.fillStyle = stage.palette.fog;
+   959→    const drift = ((t * (10 + i * 7) - camX * 0.12) % (VIEW_W + 240) + VIEW_W + 240) % (VIEW_W + 240) - 120;
+   960→    ctx.beginPath();
+   961→    ctx.moveTo(-20, fy + 40);
+   962→    for (let x = -20; x <= VIEW_W + 20; x += 60) {
+   963→      ctx.lineTo(x, fy + Math.sin((x + drift) * 0.011 + i * 2.2) * 16);
+   964→    }
+   965→    ctx.lineTo(VIEW_W + 20, fy + 90);
+   966→    ctx.lineTo(-20, fy + 90);
+   967→    ctx.closePath();
+   968→    ctx.fill();
+   969→    ctx.restore();
+   970→  }
+   971→
+   972→  // suelo
+   973→  const groundGrad = ctx.createLinearGradient(0, GROUND_Y - 10, 0, VIEW_H);
+   974→  groundGrad.addColorStop(0, shade(stage.palette.ground, 0.16));
+   975→  groundGrad.addColorStop(0.4, shade(stage.palette.ground, 0.02));
+   976→  groundGrad.addColorStop(1, '#060310');
+   977→  ctx.fillStyle = groundGrad;
+   978→  ctx.fillRect(0, GROUND_Y - 10, VIEW_W, VIEW_H - GROUND_Y + 10);
+   979→  // línea de acera brillante (guía del carril, estilo GrandChase)
+   980→  ctx.fillStyle = 'rgba(255,255,255,0.14)';
+   981→  ctx.fillRect(0, GROUND_Y - 10, VIEW_W, 3);
+   982→  ctx.save();
+   983→  ctx.globalAlpha = 0.5;
+   984→  ctx.strokeStyle = stage.palette.accent;
+   985→  ctx.lineWidth = 1.4;
+   986→  ctx.beginPath();
+   987→  ctx.moveTo(0, GROUND_Y - 12.5);
+   988→  ctx.lineTo(VIEW_W, GROUND_Y - 12.5);
+   989→  ctx.stroke();
+   990→  ctx.restore();
+   991→  // baldosas y grietas brillantes (parallax 1:1)
+   992→  ctx.strokeStyle = 'rgba(255,255,255,0.07)';
+   993→  ctx.lineWidth = 1;
+   994→  const tileW = 64;
+   995→  const off = camX % tileW;
+   996→  for (let x = -off; x < VIEW_W; x += tileW) {
+   997→    ctx.beginPath();
+   998→    ctx.moveTo(x, GROUND_Y - 7);
+   999→    ctx.lineTo(x - 14, VIEW_H);
+  1000→    ctx.stroke();
+  1001→  }
+  1002→  ctx.strokeStyle = stage.palette.accent;
+  1003→  for (let i = 0; i < 12; i++) {
+  1004→    const cx = ((hash(i * 11.3) * WORLD_W - camX) % (VIEW_W + 200) + VIEW_W + 200) % (VIEW_W + 200) - 100;
+  1005→    const cy = GROUND_Y + 18 + hash(i * 6.1) * 52;
+  1006→    ctx.globalAlpha = 0.35 + Math.sin(t * 2 + i) * 0.14;
+  1007→    ctx.lineWidth = 1.6;
+  1008→    ctx.beginPath();
+  1009→    ctx.moveTo(cx, cy);
+  1010→    ctx.lineTo(cx + 14, cy + 7);
+  1011→    ctx.lineTo(cx + 8, cy + 16);
+  1012→    ctx.stroke();
+  1013→  }
+  1014→  ctx.globalAlpha = 1;
+  1015→  // escombros
+  1016→  ctx.fillStyle = 'rgba(255,255,255,0.06)';
+  1017→  for (let i = 0; i < 14; i++) {
+  1018→    const dx = ((hash(i * 13.7) * WORLD_W - camX) % (VIEW_W + 100) + VIEW_W + 100) % (VIEW_W + 100) - 50;
+  1019→    const dy = GROUND_Y + 12 + hash(i * 4.9) * 56;
+  1020→    ctx.fillRect(dx, dy, 6 + hash(i) * 10, 3);
+  1021→  }
+  1022→
+  1023→  // brasas de corrupción flotando
+  1024→  const emberCount = Math.round(14 + corruption * 26);
+  1025→  for (let i = 0; i < emberCount; i++) {
+  1026→    const ex = ((hash(i * 17.1) * 2000 + t * (9 + hash(i) * 16) - camX * 0.9) % (VIEW_W + 60) + VIEW_W + 60) % (VIEW_W + 60) - 30;
+  1027→    const ey = 180 + hash(i * 3.7) * 320 - ((t * 14 * (0.4 + hash(i * 2.9))) % 260);
+  1028→    ctx.globalAlpha = 0.55 * Math.max(0, Math.min(1, (ey - 60) / 300));
+  1029→    ctx.fillStyle = i % 3 === 0 ? stage.palette.accent : '#ff9a5a';
+  1030→    ctx.beginPath();
+  1031→    ctx.arc(ex, ey, 1.4 + hash(i * 8.3) * 1.6, 0, Math.PI * 2);
+  1032→    ctx.fill();
+  1033→  }
+  1034→  ctx.globalAlpha = 1;
+  1035→
+  1036→  // viñeta para profundidad
+  1037→  const vig = ctx.createRadialGradient(VIEW_W / 2, VIEW_H / 2, VIEW_H * 0.44, VIEW_W / 2, VIEW_H / 2, VIEW_H * 0.95);
+  1038→  vig.addColorStop(0, 'rgba(0,0,0,0)');
+  1039→  vig.addColorStop(1, 'rgba(1,0,6,0.5)');
+  1040→  ctx.fillStyle = vig;
+  1041→  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  1042→}
+  1043→
+  1044→function drawSkyline(
+  1045→  ctx: CanvasRenderingContext2D,
+  1046→  offset: number,
+  1047→  baseY: number,
+  1048→  maxH: number,
+  1049→  bodyColor: string,
+  1050→  broken: number,
+  1051→  neon: number
+  1052→): void {
+  1053→  const span = 220;
+  1054→  const start = -((offset % span) + span) % span;
+  1055→  for (let i = -1; i < VIEW_W / span + 2; i++) {
+  1056→    const idx = Math.abs(Math.floor((offset / span) + i)) + 1;
+  1057→    const x = start + i * span;
+  1058→    const h = maxH * (0.4 + hash(idx * 3.7) * 0.6);
+  1059→    const w = 60 + hash(idx * 7.9) * 70;
+  1060→    // cuerpo del edificio con degradado vertical (más claro arriba)
+  1061→    const bg = ctx.createLinearGradient(0, baseY - h, 0, baseY + 40);
+  1062→    bg.addColorStop(0, shade(bodyColor, 0.1));
+  1063→    bg.addColorStop(1, shade(bodyColor, -0.35));
+  1064→    ctx.fillStyle = bg;
+  1065→    ctx.fillRect(x, baseY - h, w, h + 40);
+  1066→    // antena con luz roja parpadeante
+  1067→    if (hash(idx * 2.3) > 0.6) {
+  1068→      ctx.fillRect(x + w / 2 - 1, baseY - h - 22, 2, 22);
+  1069→      ctx.save();
+  1070→      ctx.globalAlpha = 0.4 + Math.sin(offset * 0.05 + idx * 3) * 0.35;
+  1071→      ctx.fillStyle = '#ff5470';
+  1072→      ctx.beginPath();
+  1073→      ctx.arc(x + w / 2, baseY - h - 24, 2.6, 0, Math.PI * 2);
+  1074→      ctx.fill();
+  1075→      ctx.restore();
+  1076→    }
+  1077→    // grid de ventanas encendidas (cálidas y frías mezcladas)
+  1078→    if (hash(idx * 5.1) < broken) {
+  1079→      for (let wy = 0; wy < h - 20; wy += 18) {
+  1080→        for (let wx = 6; wx < w - 8; wx += 16) {
+  1081→          const seed = hash(idx * 31.7 + wy * wx);
+  1082→          if (seed > 0.68) {
+  1083→            ctx.fillStyle = seed > 0.9 ? 'rgba(125,214,255,0.34)' : 'rgba(255,180,90,0.3)';
+  1084→            ctx.fillRect(x + wx, baseY - h + 10 + wy, 5, 7);
+  1085→          }
+  1086→        }
+  1087→      }
+  1088→    }
+  1089→    // letreros de neón verticales en la capa media
+  1090→    if (neon > 0 && hash(idx * 13.1) > 0.55) {
+  1091→      const nx = x + 10 + hash(idx * 17.3) * (w - 26);
+  1092→      const ny = baseY - h + 16;
+  1093→      const nh = 26 + hash(idx * 19.7) * 30;
+  1094→      const flick = 0.55 + Math.sin(offset * 0.09 + idx * 7.7) * 0.3;
+  1095→      ctx.save();
+  1096→      ctx.globalAlpha = Math.max(0.25, flick) * (0.5 + neon * 0.4);
+  1097→      ctx.fillStyle = hash(idx * 23.9) > 0.5 ? '#ff6bd6' : '#6be4ff';
+  1098→      ctx.shadowColor = ctx.fillStyle;
+  1099→      ctx.shadowBlur = 9;
+  1100→      ctx.fillRect(nx, ny, 4, nh);
+  1101→      ctx.restore();
+  1102→    }
+  1103→  }
+  1104→}
+  1105→
+  1106→// ---------------------------------------------------------------------------
+  1107→// Overlays de pantalla (sin cámara)
+  1108→// ---------------------------------------------------------------------------
+  1109→
+  1110→export function drawBossBar(
+  1111→  ctx: CanvasRenderingContext2D,
+  1112→  name: string,
+  1113→  hp: number,
+  1114→  max: number
+  1115→): void {
+  1116→  const w = 300;
+  1117→  const h = 14;
+  1118→  const x = 18;
+  1119→  const y = 46;
+  1120→  const pct = Math.max(0, hp / max);
+  1121→  ctx.save();
+  1122→  ctx.font = '800 12px "Trebuchet MS", sans-serif';
+  1123→  ctx.fillStyle = 'rgba(255,255,255,0.92)';
+  1124→  ctx.fillText(name.toUpperCase(), x, y - 5);
+  1125→  ctx.fillStyle = 'rgba(4,2,10,0.75)';
+  1126→  roundRect(ctx, x, y, w, h, 5);
+  1127→  ctx.fill();
+  1128→  const g = ctx.createLinearGradient(x, 0, x + w, 0);
+  1129→  g.addColorStop(0, '#ff4d6d');
+  1130→  g.addColorStop(1, '#ff9a5a');
+  1131→  ctx.fillStyle = g;
+  1132→  roundRect(ctx, x + 2, y + 2, Math.max(2, (w - 4) * pct), h - 4, 3);
+  1133→  ctx.fill();
+  1134→  // segmentos
+  1135→  ctx.strokeStyle = 'rgba(4,2,10,0.65)';
+  1136→  ctx.lineWidth = 2;
+  1137→  for (let i = 1; i < 6; i++) {
+  1138→    ctx.beginPath();
+  1139→    ctx.moveTo(x + (w / 6) * i, y);
+  1140→    ctx.lineTo(x + (w / 6) * i, y + h);
+  1141→    ctx.stroke();
+  1142→  }
+  1143→  ctx.restore();
+  1144→}
+  1145→
+  1146→export function drawWaveBanner(
+  1147→  ctx: CanvasRenderingContext2D,
+  1148→  title: string,
+  1149→  sub: string,
+  1150→  alpha: number
+  1151→): void {
+  1152→  ctx.save();
+  1153→  ctx.globalAlpha = Math.min(1, alpha);
+  1154→  ctx.textAlign = 'center';
+  1155→  ctx.font = '900 44px "Trebuchet MS", sans-serif';
+  1156→  ctx.fillStyle = 'rgba(4,2,10,0.6)';
+  1157→  ctx.fillText(title, VIEW_W / 2 + 2, 198 + 2);
+  1158→  const g = ctx.createLinearGradient(0, 160, 0, 210);
+  1159→  g.addColorStop(0, '#ffffff');
+  1160→  g.addColorStop(1, '#ff9ab8');
+  1161→  ctx.fillStyle = g;
+  1162→  ctx.fillText(title, VIEW_W / 2, 198);
+  1163→  ctx.font = '800 15px "Trebuchet MS", sans-serif';
+  1164→  ctx.fillStyle = '#ffd166';
+  1165→  ctx.fillText(sub, VIEW_W / 2, 226);
+  1166→  ctx.restore();
+  1167→}
+  1168→
+  1169→export function drawOffscreenPortalMarker(
+  1170→  ctx: CanvasRenderingContext2D,
+  1171→  portalX: number,
+  1172→  camX: number,
+  1173→  t: number
+  1174→): void {
+  1175→  const screenX = portalX - camX;
+  1176→  if (screenX > 30 && screenX < VIEW_W - 30) return;
+  1177→  const x = screenX <= 30 ? 26 : VIEW_W - 26;
+  1178→  const dir = screenX <= 30 ? -1 : 1;
+  1179→  ctx.save();
+  1180→  ctx.globalAlpha = 0.65 + Math.sin(t * 6) * 0.25;
+  1181→  ctx.fillStyle = '#c9a0ff';
+  1182→  ctx.beginPath();
+  1183→  ctx.moveTo(x + dir * 10, VIEW_H / 2);
+  1184→  ctx.lineTo(x - dir * 8, VIEW_H / 2 - 12);
+  1185→  ctx.lineTo(x - dir * 8, VIEW_H / 2 + 12);
+  1186→  ctx.closePath();
+  1187→  ctx.fill();
+  1188→  ctx.font = '800 10px "Trebuchet MS", sans-serif';
+  1189→  ctx.textAlign = 'center';
+  1190→  ctx.fillText('PORTAL', x, VIEW_H / 2 + 30);
+  1191→  ctx.restore();
+  1192→}
+  1193→
+  1194→// ---------------------------------------------------------------------------
+  1195→// Cinemática de Descent Skill (estilo GrandChase Mobile)
+  1196→// ---------------------------------------------------------------------------
+  1197→
+  1198→export interface DescentCine {
+  1199→  name: string;
+  1200→  title: string;
+  1201→  color: string;
+  1202→  artKey: string;
+  1203→  t: number;
+  1204→  dur: number;
+  1205→}
+  1206→
+  1207→function easeOutExpo(x: number): number {
+  1208→  return x >= 1 ? 1 : 1 - Math.pow(2, -10 * x);
+  1209→}
+  1210→
+  1211→export function drawDescentCinematic(
+  1212→  ctx: CanvasRenderingContext2D,
+  1213→  cine: DescentCine,
+  1214→  art: HTMLCanvasElement | null
+  1215→): void {
+  1216→  const { color, name, title } = cine;
+  1217→  const p = cine.t / cine.dur;
+  1218→  const W = VIEW_W;
+  1219→  const H = VIEW_H;
+  1220→
+  1221→  // --- oscurecimiento progresivo con flash de entrada ---
+  1222→  const dark = Math.min(1, p * 3.2) * 0.86;
+  1223→  ctx.fillStyle = `rgba(2,0,8,${dark})`;
+  1224→  ctx.fillRect(0, 0, W, H);
+  1225→
+  1226→  // --- líneas de velocidad radiales girando en color del elemento ---
+  1227→  const lines = 22;
+  1228→  ctx.save();
+  1229→  ctx.translate(W * 0.62, H * 0.52);
+  1230→  ctx.rotate(p * 1.4);
+  1231→  for (let i = 0; i < lines; i++) {
+  1232→    const a = (i / lines) * Math.PI * 2;
+  1233→    const inner = 130 + (i % 3) * 46;
+  1234→    const len = 150 + hash(i * 3.3) * 210;
+  1235→    ctx.save();
+  1236→    ctx.rotate(a);
+  1237→    ctx.globalAlpha = 0.16 + hash(i * 7.7) * 0.22;
+  1238→    ctx.strokeStyle = i % 4 === 0 ? '#ffffff' : color;
+  1239→    ctx.lineWidth = 2.2 + hash(i) * 2.6;
+  1240→    ctx.beginPath();
+  1241→    ctx.moveTo(inner, 0);
+  1242→    ctx.lineTo(inner + len, 0);
+  1243→    ctx.stroke();
+  1244→    ctx.restore();
+  1245→  }
+  1246→  ctx.restore();
+  1247→
+  1248→  // --- resplandor del elemento detrás del retrato ---
+  1249→  const glowR = 200 + Math.sin(cine.t * 9) * 14;
+  1250→  const gg = ctx.createRadialGradient(W * 0.62, H * 0.5, 30, W * 0.62, H * 0.5, glowR);
+  1251→  gg.addColorStop(0, `${color}66`);
+  1252→  gg.addColorStop(1, `${color}00`);
+  1253→  ctx.fillStyle = gg;
+  1254→  ctx.fillRect(0, 0, W, H);
+  1255→
+  1256→  // --- retrato del héroe entrando desde la derecha (easeOutExpo) ---
+  1257→  if (art) {
+  1258→    const slide = easeOutExpo(Math.min(1, p * 2.4));
+  1259→    const h = H * 0.72;
+  1260→    const w = h * (art.width / art.height);
+  1261→    const ax = W * 0.62 - w * 0.5 + (1 - slide) * W * 0.9;
+  1262→    const ay = H * 0.5 - h * 0.46 + Math.sin(cine.t * 2.4) * 5;
+  1263→    ctx.save();
+  1264→    ctx.shadowColor = color;
+  1265→    ctx.shadowBlur = 34;
+  1266→    ctx.drawImage(art, ax, ay, w, h);
+  1267→    ctx.restore();
+  1268→  }
+  1269→
+  1270→  // --- barras diagonales de composición ---
+  1271→  ctx.save();
+  1272→  ctx.globalAlpha = 0.5;
+  1273→  ctx.fillStyle = color;
+  1274→  ctx.translate(0, H * 0.30);
+  1275→  ctx.rotate(-0.09);
+  1276→  ctx.fillRect(-40, 0, W + 80, 5);
+  1277→  ctx.globalAlpha = 0.28;
+  1278→  ctx.fillRect(-40, 12, W + 80, 2.4);
+  1279→  ctx.restore();
+  1280→
+  1281→  // --- textos ---
+  1282→  ctx.save();
+  1283→  ctx.textAlign = 'left';
+  1284→  const tx = 56;
+  1285→  // kicker
+  1286→  const kickIn = easeOutExpo(Math.min(1, Math.max(0, (p - 0.08) * 3)));
+  1287→  ctx.globalAlpha = kickIn;
+  1288→  ctx.font = '900 17px "Trebuchet MS", sans-serif';
+  1289→  ctx.fillStyle = color;
+  1290→  ctx.fillText('DESCENT SKILL', tx + (1 - kickIn) * 60, H * 0.40);
+  1291→  // nombre del burst
+  1292→  const titleIn = easeOutExpo(Math.min(1, Math.max(0, (p - 0.16) * 2.6)));
+  1293→  ctx.globalAlpha = titleIn;
+  1294→  ctx.font = '900 40px "Trebuchet MS", sans-serif';
+  1295→  const big = title.toUpperCase();
+  1296→  const grad = ctx.createLinearGradient(tx, H * 0.46, tx + 420, H * 0.52);
+  1297→  grad.addColorStop(0, '#ffffff');
+  1298→  grad.addColorStop(1, color);
+  1299→  ctx.fillStyle = grad;
+  1300→  ctx.fillText(big, tx + (1 - titleIn) * 80, H * 0.52);
+  1301→  // héroe
+  1302→  ctx.globalAlpha = kickIn * 0.9;
+  1303→  ctx.font = '800 15px "Trebuchet MS", sans-serif';
+  1304→  ctx.fillStyle = 'rgba(255,255,255,0.9)';
+  1305→  ctx.fillText(name.toUpperCase(), tx + 2, H * 0.575);
+  1306→  ctx.restore();
+  1307→
+  1308→  // --- flash blanco al impacto ---
+  1309→  const flashT = p - 0.62;
+  1310→  if (flashT > 0 && flashT < 0.22) {
+  1311→    ctx.fillStyle = `rgba(255,255,255,${(1 - flashT / 0.22) * 0.85})`;
+  1312→    ctx.fillRect(0, 0, W, H);
+  1313→  }
+  1314→
+  1315→  // --- anillo de onda expansiva ---
+  1316→  const ringT = p - 0.62;
+  1317→  if (ringT > 0) {
+  1318→    ctx.save();
+  1319→    ctx.globalAlpha = Math.max(0, 1 - ringT * 2.6);
+  1320→    ctx.strokeStyle = color;
+  1321→    ctx.lineWidth = 6;
+  1322→    ctx.beginPath();
+  1323→    ctx.arc(W * 0.62, H * 0.5, ringT * 900, 0, Math.PI * 2);
+  1324→    ctx.stroke();
+  1325→    ctx.restore();
+  1326→  }
+  1327→
+  1328→  // --- desvanecimiento final ---
+  1329→  if (p > 0.84) {
+  1330→    ctx.fillStyle = `rgba(2,0,8,${(p - 0.84) / 0.16})`;
+  1331→    ctx.fillRect(0, 0, W, H);
+  1332→  }
+  1333→}
+  1334→
+  1335→export { lerp };
+  1336→

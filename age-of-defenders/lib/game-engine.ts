@@ -32,11 +32,13 @@ import {
 import {
   CORE_X,
   GROUND_Y,
-  LANE_MAX,
-  LANE_MIN,
+  PLATFORMS,
+  TOP_Y,
   VIEW_H,
   VIEW_W,
   WORLD_W,
+  floorYAt,
+  hasFloorAt,
   drawBackground,
   drawBossBar,
   drawCore,
@@ -45,12 +47,15 @@ import {
   drawHeroSprite,
   drawOffscreenPortalMarker,
   drawParticle,
+  drawPlatforms,
   drawPortal,
   drawProjectileSprite,
   drawSummon,
   drawWaveBanner,
   heroArtKey,
   lerp,
+  loadBodyArt,
+  loadEnemyArt,
   loadHeroArt,
   type DescentCine,
 } from './game-render';
@@ -125,6 +130,8 @@ const DODGE_CD = 1.6;
 const DODGE_IFRAME = 0.42;
 const PERFECT_PARRY_WINDOW = 0.16;
 const RESPAWN_TIME = 16;
+const GRAVITY = 1250;
+const JUMP_VY = -540;
 
 export class GameEngine {
   private canvas: HTMLCanvasElement;
@@ -132,6 +139,8 @@ export class GameEngine {
   private opts: EngineOptions;
   private heroes: HeroRuntime[];
   private arts = new Map<string, HTMLCanvasElement | null>();
+  private atkArts = new Map<string, HTMLCanvasElement | null>();
+  private enemyArts = new Map<string, HTMLCanvasElement | null>();
   private activeIdx = 0;
   private enemies: EnemyRuntime[] = [];
   private projectiles: Projectile[] = [];
@@ -174,12 +183,23 @@ export class GameEngine {
     this.coreMax = 2200 + opts.stage.id * 160;
     this.coreHp = this.coreMax;
     this.heroes = opts.party.map((def, i) =>
-      makeHero(def, opts.palettes[i] ?? makeFallbackPalette(), CORE_X + 60 + i * 56, LANE_MIN + 26 + (i % 3) * 30)
+      makeHero(def, opts.palettes[i] ?? makeFallbackPalette(), CORE_X + 60 + i * 56, GROUND_Y)
     );
     for (let i = 0; i < opts.party.length; i++) {
       const skin = opts.skinIds?.[i] ?? 'base';
       loadHeroArt(opts.party[i].id, skin).then((art) => {
         this.arts.set(heroArtKey(opts.party[i].id, skin), art);
+      });
+      loadBodyArt(opts.party[i].id, '').then((art) => {
+        this.arts.set(`body|${opts.party[i].id}`, art);
+      });
+      loadBodyArt(opts.party[i].id, '-atk').then((art) => {
+        this.atkArts.set(opts.party[i].id, art);
+      });
+    }
+    for (const def of ['imp', 'stalker', 'brute', 'caster', 'boss']) {
+      loadEnemyArt(def).then((art) => {
+        this.enemyArts.set(def, art);
       });
     }
   }
@@ -256,8 +276,18 @@ export class GameEngine {
   jump(): void {
     const hero = this.active();
     if (!hero.alive || !hero.grounded || this.blocked()) return;
-    hero.vy = 330;
+    hero.vy = JUMP_VY;
     hero.grounded = false;
+  }
+
+  /** Bajar de una plataforma (atravesándola) */
+  dropDown(): void {
+    const hero = this.active();
+    if (!hero.alive || !hero.grounded || hero.onPlatform < 0 || this.blocked()) return;
+    hero.dropTimer = 0.24;
+    hero.grounded = false;
+    hero.vy = 80;
+    this.burstParticles(hero.x, hero.y, 5, '#bfe8ff', 'spark');
   }
 
   skill(index: 0 | 1): void {
@@ -283,14 +313,18 @@ export class GameEngine {
     const el = hero.def.elements[0];
     const color = ELEMENTS[el].color;
     // cinemática estilo Descent Skill (solo el héroe activo)
-    const skin = this.opts.skinIds?.[this.activeIdx] ?? 'base';
     this.cine = {
       name: hero.def.name,
       title: def.name,
       color,
-      artKey: heroArtKey(hero.def.id, skin),
+      artKey: `body|${hero.def.id}`,
       t: 0,
-      dur: 1.7,
+      dur: 1.9,
+      damage: 0,
+    };
+    let burstDamage = 0;
+    const dealBurst = (e: EnemyRuntime, raw: number) => {
+      burstDamage += this.damageEnemy(e, raw, el, true);
     };
     this.pushEvent({ type: 'toast', text: def.name.toUpperCase() });
     this.burstParticles(hero.x, hero.y - 40, 26, color, 'spark');
@@ -304,8 +338,8 @@ export class GameEngine {
         const dmg = hero.atk * (def.power / 100);
         for (const e of this.enemies) {
           if (e.dead) continue;
-          if (Math.abs(e.x - hero.x) < (def.radius ?? 200) && Math.abs(e.y - hero.y) < 140) {
-            this.damageEnemy(e, dmg, el, true);
+          if (Math.abs(e.x - hero.x) < (def.radius ?? 200) && Math.abs(e.y - hero.y) < 150) {
+            dealBurst(e, dmg);
             if (def.kind === 'dot') e.dot = { dps: hero.atk * 0.22, time: 4 };
           }
         }
@@ -331,7 +365,7 @@ export class GameEngine {
       case 'summon': {
         for (let i = 0; i < 3; i++) {
           this.summons.push({
-            x: hero.x + 40 + i * 34, y: LANE_MIN + 20 + i * 26, life: 12, maxLife: 12,
+            x: hero.x + 40 + i * 34, y: hero.y - 10 - i * 18, life: 12, maxLife: 12,
             damage: hero.atk * (def.power / 100), attackCd: 0.8, color,
             element: el, owner: hero.def.id,
           });
@@ -349,7 +383,7 @@ export class GameEngine {
         for (const e of this.enemies) {
           if (!e.dead && Math.abs(e.x - hero.x) < (def.radius ?? 170)) {
             e.stun = Math.max(e.stun, 2.4);
-            this.damageEnemy(e, hero.atk * (def.power / 220), el, true);
+            dealBurst(e, hero.atk * (def.power / 220));
           }
         }
         break;
@@ -359,8 +393,8 @@ export class GameEngine {
         for (const e of this.enemies) {
           if (e.dead) continue;
           const dx = e.x - hero.x;
-          if (dx * hero.facing > 0 && Math.abs(dx) < dashRange && Math.abs(e.y - hero.y) < 120) {
-            this.damageEnemy(e, hero.atk * (def.power / 110), el, true);
+          if (dx * hero.facing > 0 && Math.abs(dx) < dashRange && Math.abs(e.y - hero.y) < 140) {
+            dealBurst(e, hero.atk * (def.power / 110));
           }
         }
         hero.x = Math.max(CORE_X + 40, Math.min(WORLD_W - 60, hero.x + hero.facing * dashRange));
@@ -374,6 +408,7 @@ export class GameEngine {
         break;
       }
     }
+    if (this.cine) this.cine.damage = Math.round(burstDamage);
   }
 
   switchHero(index: number): void {
@@ -482,8 +517,8 @@ export class GameEngine {
     return 1;
   }
 
-  private damageEnemy(e: EnemyRuntime, raw: number, element: ElementId, allowCrit: boolean): void {
-    if (e.dead) return;
+  private damageEnemy(e: EnemyRuntime, raw: number, element: ElementId, allowCrit: boolean): number {
+    if (e.dead) return 0;
     const mult = this.elementMult(element, e.element);
     const crit = allowCrit && Math.random() < 0.12;
     const dmg = Math.max(1, Math.round(raw * mult * (crit ? 1.7 : 1)));
@@ -499,6 +534,7 @@ export class GameEngine {
         color: e.color, gravity: 0, kind: 'ring',
       });
     }
+    return dmg;
   }
 
   private damageHero(h: HeroRuntime, raw: number): void {
@@ -537,13 +573,21 @@ export class GameEngine {
     const diff = this.opts.difficulty;
     this.portalX = Math.min(640 + (n - 1) * 300, WORLD_W - 300);
     const queue: SpawnOrder[] = [];
-    const pickY = () => LANE_MIN + Math.random() * (LANE_MAX - LANE_MIN);
-    const flyY = () => GROUND_Y - 100 - Math.random() * 40;
+    // piso de aparición: suelo o alguna plataforma bajo el punto de spawn
+    const pickFloor = (x: number) => {
+      const options: number[] = [GROUND_Y];
+      for (const p of PLATFORMS) {
+        if (x >= p.x + 16 && x <= p.x + p.w - 16) options.push(p.y);
+      }
+      return options[Math.floor(Math.random() * options.length)];
+    };
+    const flyY = (x: number) => pickFloor(x) - 110 - Math.random() * 40;
 
     if (diff.allBosses) {
       const count = 3 + Math.min(3, n);
       for (let i = 0; i < count; i++) {
-        queue.push({ defId: 'boss', x: this.portalX + 60 + i * 110, y: pickY(), delay: 0.4 + i * 0.9 });
+        const x = this.portalX + 60 + i * 110;
+        queue.push({ defId: 'boss', x, y: pickFloor(x), delay: 0.4 + i * 0.9 });
       }
     } else {
       let budget = 5 + n * 2.6 + stage.id * 0.32;
@@ -564,17 +608,20 @@ export class GameEngine {
             break;
           }
         }
+        const x = this.portalX + 40 + Math.random() * 160;
+        const flying = Boolean(ENEMY_TYPES.find((d) => d.id === chosen.id)?.flying);
         queue.push({
           defId: chosen.id,
-          x: this.portalX + 40 + Math.random() * 160,
-          y: ENEMY_TYPES.find((d) => d.id === chosen.id)?.flying ? flyY() : pickY(),
+          x,
+          y: flying ? flyY(x) : pickFloor(x),
           delay: Math.random() * 2.4,
         });
         budget -= chosen.cost;
       }
       const isLast = n >= stage.waves;
       if (isLast || stage.id % 6 === 0) {
-        queue.push({ defId: 'boss', x: this.portalX + 120, y: pickY(), delay: 2.2, name: isLast ? stage.boss : undefined });
+        const x = this.portalX + 120;
+        queue.push({ defId: 'boss', x, y: pickFloor(x), delay: 2.2, name: isLast ? stage.boss : undefined });
       }
     }
     this.spawnQueue = queue.sort((a, b) => a.delay - b.delay);
@@ -610,6 +657,8 @@ export class GameEngine {
       dead: false,
       reachedCore: false,
       seed: Math.random(),
+      vy: 0,
+      falling: false,
     };
     this.enemies.push(e);
     this.burstParticles(order.x, order.y - 24, 8, '#b06bff', 'spark');
@@ -785,7 +834,10 @@ export class GameEngine {
           h.alive = true;
           h.hp = h.maxHp;
           h.x = Math.max(CORE_X + 60, active.x - 80);
-          h.y = LANE_MIN + 20 + (i % 3) * 30;
+          h.y = GROUND_Y;
+          h.vy = 0;
+          h.grounded = true;
+          h.onPlatform = -1;
           h.iframe = 1.2;
           this.burstParticles(h.x, h.y - 30, 10, ELEMENTS[h.def.elements[0]].color, 'spark');
         }
@@ -801,16 +853,40 @@ export class GameEngine {
       h.attackAnim = Math.max(0, h.attackAnim - dt);
       h.buffTime = Math.max(0, h.buffTime - dt);
       if (h.buffTime <= 0) h.buffMult = 1;
-      // salto
+      // física de plataformas multi-piso (estilo Grand Chase)
+      const prevY = h.y;
       if (!h.grounded) {
-        h.air += h.vy * dt;
-        h.vy -= 900 * dt;
-        if (h.air <= 0) {
-          h.air = 0;
+        h.vy += GRAVITY * dt;
+        h.y += h.vy * dt;
+        if (h.vy > 0) {
+          for (let pi = -1; pi < PLATFORMS.length; pi++) {
+            const top = pi < 0 ? GROUND_Y : PLATFORMS[pi].y;
+            const inX = pi < 0 || (h.x >= PLATFORMS[pi].x - 8 && h.x <= PLATFORMS[pi].x + PLATFORMS[pi].w + 8);
+            if (!inX) continue;
+            if (prevY <= top + 2 && h.y >= top && !(pi >= 0 && h.dropTimer > 0)) {
+              h.y = top;
+              h.vy = 0;
+              h.grounded = true;
+              h.onPlatform = pi;
+              break;
+            }
+          }
+        }
+        if (!h.grounded && h.y > GROUND_Y) {
+          h.y = GROUND_Y;
           h.vy = 0;
           h.grounded = true;
+          h.onPlatform = -1;
+        }
+      } else if (h.onPlatform >= 0) {
+        const p = PLATFORMS[h.onPlatform];
+        if (h.x < p.x - 8 || h.x > p.x + p.w + 8) {
+          h.grounded = false;
+          h.vy = 40;
+          h.onPlatform = -1;
         }
       }
+      h.dropTimer = Math.max(0, h.dropTimer - dt);
       h.dodgeTime = h.dodgeTime >= 0 ? h.dodgeTime + dt : -1;
 
       if (i === this.activeIdx) {
@@ -819,7 +895,7 @@ export class GameEngine {
         this.controlAlly(h, i, dt);
       }
       h.x = Math.max(CORE_X + 34, Math.min(WORLD_W - 40, h.x));
-      h.y = Math.max(LANE_MIN, Math.min(LANE_MAX, h.y));
+      h.y = Math.max(TOP_Y - 130, Math.min(GROUND_Y, h.y));
       h.groundY = h.y;
     }
     if (this.dodgeCdValue > 0) this.dodgeCdValue -= dt;
@@ -841,7 +917,13 @@ export class GameEngine {
         const dist = Math.hypot(dx, dy);
         if (dist > h.range * 0.72) {
           jx = Math.abs(dx) > 18 ? Math.sign(dx) : 0;
-          jy = Math.abs(dy) > 16 ? Math.sign(dy) : 0;
+        }
+        // perseguir entre pisos: saltar si está arriba, bajar si está abajo
+        if (dy < -42 && h.grounded && Math.abs(dx) < 160) {
+          h.vy = JUMP_VY;
+          h.grounded = false;
+        } else if (dy > 42 && h.grounded && h.onPlatform >= 0 && Math.abs(dx) < 120) {
+          this.dropDown();
         }
         if (dist <= h.range * 1.05 && h.cooldowns.attack <= 0) this.performAttack(h, false);
       } else if (this.waveState === 'fighting' || this.waveState === 'banner') {
@@ -860,12 +942,23 @@ export class GameEngine {
       }
     }
 
-    const len = Math.hypot(jx, jy) || 1;
-    const nx = Math.abs(jx) > 0.12 ? jx / len : 0;
-    const ny = Math.abs(jy) > 0.12 ? jy / len : 0;
+    // eje vertical del joystick: arriba salta, abajo baja de la plataforma
+    if (jy < -0.55 && h.joyLatch !== 1) {
+      h.joyLatch = 1;
+      if (h.grounded) {
+        h.vy = JUMP_VY;
+        h.grounded = false;
+      }
+    } else if (jy > 0.55 && h.joyLatch !== 2) {
+      h.joyLatch = 2;
+      this.dropDown();
+    } else if (Math.abs(jy) < 0.3 && h.joyLatch !== 0) {
+      h.joyLatch = 0;
+    }
+
+    const nx = Math.abs(jx) > 0.12 ? Math.sign(jx) : 0;
     h.vx = nx * speed;
     h.x += h.vx * dt;
-    h.y += ny * speed * 0.55 * dt;
     if (Math.abs(nx) > 0.05) h.facing = nx > 0 ? 1 : -1;
     // rebote de esquiva
     if (h.iframe > DODGE_IFRAME * 0.4) h.x += h.vx * dt * 1.8;
@@ -874,21 +967,27 @@ export class GameEngine {
   private controlAlly(h: HeroRuntime, index: number, dt: number): void {
     const active = this.active();
     const followX = Math.max(CORE_X + 50, active.x - 88 - index * 74);
-    const followY = LANE_MIN + 20 + ((index * 37) % Math.max(1, LANE_MAX - LANE_MIN - 24));
     const dx = followX - h.x;
-    const dy = followY - h.y;
     const speed = h.speed * 0.92;
     const target = this.nearestEnemy(h.x, h.y, 330);
     let moving = false;
+    const climb = (ex: number, ey: number) => {
+      if (ey < -42 && h.grounded && Math.abs(ex) < 160) {
+        h.vy = JUMP_VY;
+        h.grounded = false;
+      } else if (ey > 42 && h.grounded && h.onPlatform >= 0 && Math.abs(ex) < 120) {
+        this.dropDown();
+      }
+    };
     if (target && Math.hypot(target.x - h.x, target.y - h.y) < 330) {
       const ex = target.x - h.x;
       const ey = target.y - h.y;
       const dist = Math.hypot(ex, ey);
       if (dist > h.range * 0.85) {
         h.x += Math.sign(ex) * Math.min(speed * dt, Math.abs(ex));
-        h.y += Math.sign(ey) * Math.min(speed * 0.6 * dt, Math.abs(ey));
         moving = true;
       }
+      climb(ex, ey);
       h.facing = ex >= 0 ? 1 : -1;
       if (dist < h.range * 1.1 && h.cooldowns.attack <= 0) this.performAttack(h, false);
       // burst automático de aliados
@@ -900,7 +999,7 @@ export class GameEngine {
           size: 70, color: ELEMENTS[h.def.elements[0]].color, gravity: 0, kind: 'ring',
         });
         for (const e of this.enemies) {
-          if (!e.dead && Math.abs(e.x - h.x) < 170 && Math.abs(e.y - h.y) < 130) {
+          if (!e.dead && Math.abs(e.x - h.x) < 170 && Math.abs(e.y - h.y) < 150) {
             this.damageEnemy(e, h.atk * 2.4, h.def.elements[0], true);
           }
         }
@@ -911,10 +1010,16 @@ export class GameEngine {
         moving = true;
         h.facing = dx >= 0 ? 1 : -1;
       }
-      if (Math.abs(dy) > 6) {
-        h.y += Math.sign(dy) * Math.min(speed * 0.6 * dt, Math.abs(dy));
-        moving = true;
-      }
+      // seguir al héroe activo entre pisos
+      const dy2 = active.y - h.y;
+      if (Math.abs(dx) < 140) climb(dx, dy2);
+    }
+    // separación: los aliados no se apilan sobre el héroe activo
+    const gap = h.x - active.x;
+    if (Math.abs(gap) < 44 && Math.abs(active.y - h.y) < 40) {
+      const push = Math.sign(gap) || (index % 2 === 0 ? 1 : -1);
+      h.x += push * speed * 0.8 * dt;
+      moving = true;
     }
     h.vx = moving ? h.facing * speed * 0.6 : 0;
   }
@@ -959,6 +1064,23 @@ export class GameEngine {
       const sp = e.speed * (e.slow > 0 ? 0.45 : 1);
       if (e.slow > 0) e.slow -= dt;
 
+      // física vertical: caer entre pisos (los terrestres no saltan)
+      if (!e.flying) {
+        if (e.falling) {
+          e.vy += GRAVITY * dt;
+          e.y += e.vy * dt;
+          const land = floorYAt(e.x, e.y - e.vy * dt);
+          if (land !== null && e.y >= land) {
+            e.y = land;
+            e.vy = 0;
+            e.falling = false;
+          }
+        } else if (!hasFloorAt(e.x, e.y)) {
+          e.falling = true;
+          e.vy = 0;
+        }
+      }
+
       if (target) {
         const dx = target.x - e.x;
         const dy = target.y - e.y;
@@ -966,8 +1088,15 @@ export class GameEngine {
         e.facing = dx >= 0 ? 1 : -1;
         const atkRange = e.range + (e.defId === 'boss' ? 10 : 0);
         if (dist > atkRange * 0.9) {
-          e.x += Math.sign(dx) * Math.min(sp * dt, Math.abs(dx));
-          if (!e.flying) e.y += Math.sign(dy) * Math.min(sp * 0.5 * dt, Math.abs(dy));
+          const step = Math.sign(dx) * Math.min(sp * dt, Math.abs(dx));
+          const nextX = e.x + step;
+          if (!e.flying && !e.falling && !hasFloorAt(nextX, e.y)) {
+            e.x = nextX;
+            e.falling = true;
+            e.vy = 0;
+          } else {
+            e.x = nextX;
+          }
         } else if (e.attackCd <= 0) {
           e.attackAnim = 0.3;
           e.attackCd = e.defId === 'boss' ? 2 : 1.5;
@@ -990,10 +1119,14 @@ export class GameEngine {
       } else {
         // marchar hacia el núcleo
         e.facing = -1;
-        e.x -= sp * dt;
-        if (!e.flying) {
-          const laneCenter = (LANE_MIN + LANE_MAX) / 2;
-          e.y += Math.sign(laneCenter - e.y) * Math.min(12 * dt, Math.abs(laneCenter - e.y));
+        const step = Math.min(sp * dt, Math.abs(e.x - (CORE_X + 46)));
+        const nextX = e.x - step;
+        if (!e.flying && !e.falling && !hasFloorAt(nextX, e.y)) {
+          e.x = nextX;
+          e.falling = true;
+          e.vy = 0;
+        } else {
+          e.x = nextX;
         }
         if (e.x <= CORE_X + 46 && e.attackCd <= 0) {
           e.attackAnim = 0.3;
@@ -1003,7 +1136,7 @@ export class GameEngine {
         }
       }
       e.x = Math.max(CORE_X - 10, Math.min(WORLD_W - 20, e.x));
-      if (!e.flying) e.y = Math.max(LANE_MIN, Math.min(LANE_MAX, e.y));
+      if (!e.flying) e.y = Math.min(GROUND_Y, e.y);
     }
     this.enemies = this.enemies.filter((e) => !e.dead);
   }
@@ -1089,6 +1222,7 @@ export class GameEngine {
 
     drawPortal(ctx, this.portalX, t, this.waveState === 'fighting' && this.spawnQueue.length > 0);
     drawCore(ctx, this.coreHp / this.coreMax, t, this.opts.invincible);
+    drawPlatforms(ctx, this.opts.stage, t);
 
     // profundidad: orden por Y
     const drawables: Array<{ y: number; draw: () => void }> = [];
@@ -1096,12 +1230,15 @@ export class GameEngine {
       const h = this.heroes[i];
       if (!h.alive) continue;
       const skin = this.opts.skinIds?.[i] ?? 'base';
-      const art = this.arts.get(heroArtKey(h.def.id, skin)) ?? null;
-      drawables.push({ y: h.y, draw: () => drawHeroSprite(ctx, h, t, art, i === this.activeIdx) });
+      const bodyArt = this.arts.get(`body|${h.def.id}`) ?? this.arts.get(heroArtKey(h.def.id, skin)) ?? null;
+      const atkArt = this.atkArts.get(h.def.id) ?? null;
+      const sortY = h.y + (i === this.activeIdx ? 28 : 0);
+      drawables.push({ y: sortY, draw: () => drawHeroSprite(ctx, h, t, bodyArt, atkArt, i === this.activeIdx) });
     }
     for (const e of this.enemies) {
       if (e.dead) continue;
-      drawables.push({ y: e.y, draw: () => drawEnemySprite(ctx, e, t) });
+      const eArt = this.enemyArts.get(e.defId) ?? null;
+      drawables.push({ y: e.y, draw: () => drawEnemySprite(ctx, e, t, eArt) });
     }
     for (const s of this.summons) {
       drawables.push({ y: s.y, draw: () => drawSummon(ctx, s, t) });
@@ -1140,7 +1277,10 @@ export class GameEngine {
 
     // cinemática de Descent Skill por encima de todo
     if (this.cine) {
-      const art = this.arts.get(this.cine.artKey) ?? null;
+      const skin = this.opts.skinIds?.[this.activeIdx] ?? 'base';
+      const art = this.arts.get(this.cine.artKey)
+        ?? this.arts.get(heroArtKey(this.active().def.id, skin))
+        ?? null;
       drawDescentCinematic(ctx, this.cine, art);
     }
   }

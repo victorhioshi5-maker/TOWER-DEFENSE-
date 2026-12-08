@@ -15,9 +15,54 @@ export const VIEW_W = 960;
 export const VIEW_H = 540;
 export const WORLD_W = 3800;
 export const GROUND_Y = 468;
-export const LANE_MIN = GROUND_Y - 84;
-export const LANE_MAX = GROUND_Y + 26;
 export const CORE_X = 96;
+
+/**
+ * Plataformas de un sentido (multi-piso estilo Grand Chase).
+ * y = altura del piso superior; se aterriza cayendo desde arriba y se
+ * atraviesa bajando con el joystick hacia abajo.
+ */
+export interface PlatformRect {
+  x: number;
+  y: number;
+  w: number;
+}
+
+export const MID_Y = 384;
+export const TOP_Y = 300;
+export const PLATFORMS: PlatformRect[] = [
+  { x: 330, y: MID_Y, w: 330 },
+  { x: 880, y: MID_Y, w: 340 },
+  { x: 1490, y: MID_Y, w: 330 },
+  { x: 2090, y: MID_Y, w: 340 },
+  { x: 2690, y: MID_Y, w: 330 },
+  { x: 3280, y: MID_Y, w: 360 },
+  { x: 560, y: TOP_Y, w: 260 },
+  { x: 1180, y: TOP_Y, w: 260 },
+  { x: 1900, y: TOP_Y, w: 260 },
+  { x: 2540, y: TOP_Y, w: 260 },
+  { x: 3120, y: TOP_Y, w: 280 },
+];
+
+/** Piso bajo los pies en x al caer desde fromY: top de plataforma o suelo. */
+export function floorYAt(x: number, fromY: number): number | null {
+  let best: number | null = null;
+  for (const p of PLATFORMS) {
+    if (x >= p.x - 6 && x <= p.x + p.w + 6 && p.y >= fromY - 10) {
+      if (best === null || p.y < best) best = p.y;
+    }
+  }
+  if (GROUND_Y >= fromY - 10 && (best === null || GROUND_Y < best)) best = GROUND_Y;
+  return best;
+}
+
+/** ¿Hay piso al nivel exacto de y en x? (para caminar por el borde) */
+export function hasFloorAt(x: number, y: number): boolean {
+  for (const p of PLATFORMS) {
+    if (Math.abs(p.y - y) <= 6 && x >= p.x - 6 && x <= p.x + p.w + 6) return true;
+  }
+  return Math.abs(GROUND_Y - y) <= 6;
+}
 
 function hash(n: number): number {
   const s = Math.sin(n * 127.1 + 311.7) * 43758.5453;
@@ -55,6 +100,48 @@ const artPromises = new Map<string, Promise<HTMLCanvasElement | null>>();
 
 export function heroArtKey(heroId: string, skinId: string): string {
   return `${heroId}|${skinId}`;
+}
+
+/** Carga un PNG ya recortado (fondo transparente) sin reprocesar. */
+function loadPlain(url: string, cacheKey: string): Promise<HTMLCanvasElement | null> {
+  const cached = artCache.get(cacheKey);
+  if (cached === 'missing') return Promise.resolve(null);
+  if (cached) return Promise.resolve(cached);
+  const pending = artPromises.get(cacheKey);
+  if (pending) return pending;
+  const promise = new Promise<HTMLCanvasElement | null>((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      const w = img.naturalWidth;
+      const h = img.naturalHeight;
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+      if (ctx) ctx.drawImage(img, 0, 0);
+      artCache.set(cacheKey, ctx ? canvas : 'missing');
+      artPromises.delete(cacheKey);
+      resolve(ctx ? canvas : null);
+    };
+    img.onerror = () => {
+      artCache.set(cacheKey, 'missing');
+      artPromises.delete(cacheKey);
+      resolve(null);
+    };
+    img.src = url;
+  });
+  artPromises.set(cacheKey, promise);
+  return promise;
+}
+
+/** Arte de cuerpo completo: pose idle ('') o ataque ('-atk'). */
+export function loadBodyArt(heroId: string, pose: '' | '-atk'): Promise<HTMLCanvasElement | null> {
+  return loadPlain(`/assets/characters/body/${heroId}${pose}.png`, `body|${heroId}${pose}`);
+}
+
+/** Arte IA de enemigo (si no existe el archivo, el motor dibuja su demonio vectorial). */
+export function loadEnemyArt(defId: string): Promise<HTMLCanvasElement | null> {
+  return loadPlain(`/assets/characters/body/enemy-${defId}.png`, `enemy|${defId}`);
 }
 
 function removeFlatBackground(img: HTMLImageElement): HTMLCanvasElement | null {
@@ -192,28 +279,30 @@ function drawShadow(ctx: CanvasRenderingContext2D, x: number, y: number, w: numb
 }
 
 // ---------------------------------------------------------------------------
-// Héroes: sprite real con animación de combate
+// Héroes: arte IA de cuerpo entero con animación de combate
 // ---------------------------------------------------------------------------
 
-const HERO_DRAW_H = 128;
+const HERO_BODY_H = 148;
 
 export function drawHeroSprite(
   ctx: CanvasRenderingContext2D,
   hero: HeroRuntime,
   t: number,
   art: HTMLCanvasElement | null,
+  atkArt: HTMLCanvasElement | null,
   isActive = true
 ): void {
   const el = ELEMENTS[hero.def.elements[0]];
   const running = Math.abs(hero.vx) > 12;
-  const bob = running ? Math.abs(Math.sin(hero.anim * 11)) * -5 : Math.sin(hero.anim * 2.6) * 2.4;
+  const bob = running ? Math.abs(Math.sin(hero.anim * 12)) * -6 : Math.sin(hero.anim * 2.6) * 2.6;
   const attack = Math.max(0, hero.attackAnim);
   const lunging = attack > 0 ? Math.sin(Math.min(1, attack * 3.2) * Math.PI) : 0;
+  const inAir = !hero.grounded;
 
-  drawShadow(ctx, hero.x, hero.y, 26, hero.grounded ? 0.34 : 0.18);
+  drawShadow(ctx, hero.x, hero.y, 24, hero.grounded ? 0.34 : 0.16);
 
   ctx.save();
-  ctx.translate(hero.x, hero.y + bob);
+  ctx.translate(hero.x, hero.y + (inAir ? 0 : bob));
 
   // Aura de Burst listo
   if (hero.burstCharge >= 100) {
@@ -234,13 +323,15 @@ export function drawHeroSprite(
   }
 
   ctx.scale(hero.facing, 1);
-  if (running) ctx.rotate(Math.sin(hero.anim * 11) * 0.05);
-  if (!hero.grounded) ctx.rotate(-0.08);
-  if (lunging > 0) ctx.translate(lunging * 14, -lunging * 3);
+  if (running) ctx.rotate(Math.sin(hero.anim * 12) * 0.045);
+  if (inAir) ctx.rotate(Math.max(-0.16, Math.min(0.16, hero.vy * 0.00035)));
+  if (lunging > 0) ctx.translate(lunging * 16, -lunging * 4);
 
-  if (art) {
-    const ratio = art.width / art.height;
-    const h = HERO_DRAW_H;
+  const useAtk = attack > 0.08 && Boolean(atkArt);
+  const chosen = useAtk ? atkArt : art;
+  if (chosen) {
+    const ratio = chosen.width / chosen.height;
+    const h = HERO_BODY_H * (useAtk ? 1 + lunging * 0.05 : 1);
     const w = h * ratio;
     const flash = hero.hitAnim > 0 ? Math.min(1, hero.hitAnim * 4) : 0;
     if (hero.flash > 0 || hero.hitAnim > 0) {
@@ -249,13 +340,22 @@ export function drawHeroSprite(
         : 'brightness(1.7)';
     }
     if (hero.buffTime > 0) ctx.filter = `brightness(1.15) drop-shadow(0 0 8px ${el.color})`;
-    ctx.drawImage(art, -w * 0.42, -h + 10, w, h);
+    ctx.drawImage(chosen, -w * 0.5, -h + 2, w, h);
     ctx.filter = 'none';
     if (hero.hitAnim > 0) {
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
       ctx.globalAlpha = flash * 0.35;
-      ctx.drawImage(art, -w * 0.42, -h + 10, w, h);
+      ctx.drawImage(chosen, -w * 0.5, -h + 2, w, h);
+      ctx.restore();
+    }
+    // resplandor elemental al golpear
+    if (useAtk) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = lunging * 0.4;
+      ctx.filter = `brightness(1.6) drop-shadow(0 0 14px ${el.color})`;
+      ctx.drawImage(chosen, -w * 0.5, -h + 2, w, h);
       ctx.restore();
     }
   } else {
@@ -279,14 +379,6 @@ export function drawHeroSprite(
     ctx.font = '700 15px "Trebuchet MS", sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText(el.icon, 0, 5);
-    for (let i = 0; i < 3; i++) {
-      const a = t * 2.4 + (i * Math.PI * 2) / 3;
-      ctx.globalAlpha = 0.7;
-      ctx.fillStyle = el.color;
-      ctx.beginPath();
-      ctx.arc(Math.cos(a) * 24, Math.sin(a) * 10 - 6, 2.4, 0, Math.PI * 2);
-      ctx.fill();
-    }
     ctx.restore();
   }
 
@@ -297,9 +389,9 @@ export function drawHeroSprite(
     ctx.filter = 'brightness(2)';
     if (art) {
       const ratio = art.width / art.height;
-      const h = HERO_DRAW_H;
+      const h = HERO_BODY_H;
       const w = h * ratio;
-      ctx.drawImage(art, -w * 0.42 - hero.facing * 18, -h + 10, w, h);
+      ctx.drawImage(art, -w * 0.5 - hero.facing * 20, -h + 2, w, h);
     }
     ctx.restore();
   }
@@ -314,14 +406,14 @@ export function drawHeroSprite(
     const nm = hero.def.name.toUpperCase();
     ctx.fillStyle = 'rgba(2,1,8,0.6)';
     const tw = ctx.measureText(nm).width;
-    roundRect(ctx, hero.x - tw / 2 - 7, hero.y - HERO_DRAW_H - 26, tw + 14, 16, 8);
+    roundRect(ctx, hero.x - tw / 2 - 7, hero.y - HERO_BODY_H - 24, tw + 14, 16, 8);
     ctx.fill();
     ctx.fillStyle = '#ffe08a';
-    ctx.fillText(nm, hero.x, hero.y - HERO_DRAW_H - 14);
+    ctx.fillText(nm, hero.x, hero.y - HERO_BODY_H - 12);
     ctx.beginPath();
-    ctx.moveTo(hero.x - 5, hero.y - HERO_DRAW_H - 9);
-    ctx.lineTo(hero.x + 5, hero.y - HERO_DRAW_H - 9);
-    ctx.lineTo(hero.x, hero.y - HERO_DRAW_H - 3);
+    ctx.moveTo(hero.x - 5, hero.y - HERO_BODY_H - 7);
+    ctx.lineTo(hero.x + 5, hero.y - HERO_BODY_H - 7);
+    ctx.lineTo(hero.x, hero.y - HERO_BODY_H - 1);
     ctx.closePath();
     ctx.fill();
     ctx.restore();
@@ -332,12 +424,80 @@ export function drawHeroSprite(
 // Enemigos: demonios abstractos animados
 // ---------------------------------------------------------------------------
 
-export function drawEnemySprite(ctx: CanvasRenderingContext2D, e: EnemyRuntime, t: number): void {
+export function drawEnemySprite(ctx: CanvasRenderingContext2D, e: EnemyRuntime, t: number, art: HTMLCanvasElement | null = null): void {
   const walk = Math.sin(t * 9 + e.seed * 40);
+  const s = e.size / 22;
+
+  if (art) {
+    // Arte IA de cuerpo entero (PNG recortado)
+    drawShadow(ctx, e.x, e.y, e.size * 1.15, e.flying ? 0.16 : 0.3);
+    ctx.save();
+    ctx.translate(e.x, e.y);
+    ctx.scale(e.facing, 1);
+    if (!e.flying) ctx.rotate(Math.sin(t * 9 + e.seed * 30) * 0.04);
+    const h = e.size * (e.boss ? 3.1 : 3.3);
+    const w = h * (art.width / art.height);
+    const flyBob = e.flying ? Math.sin(t * 3 + e.seed * 25) * 4 : 0;
+    if (e.hitFlash > 0) ctx.filter = 'brightness(1.8) saturate(0.4)';
+    ctx.drawImage(art, -w * 0.5, -h + flyBob, w, h);
+    ctx.filter = 'none';
+    if (e.attackAnim > 0) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = 0.35;
+      ctx.filter = `brightness(1.6) drop-shadow(0 0 12px ${ELEMENTS[e.element].color})`;
+      ctx.drawImage(art, -w * 0.5, -h + flyBob, w, h);
+      ctx.restore();
+    }
+    ctx.restore();
+  } else {
+    drawVectorDemon(ctx, e, t, walk, s);
+  }
+
+  // barra de vida (estilo GrandChase: verde)
+  if (e.hp < e.maxHp) {
+    const w = e.boss ? 64 : 40;
+    const pct = Math.max(0, e.hp / e.maxHp);
+    const yy = e.y - (e.flying ? 66 : e.boss ? 92 : 58) - (art ? e.size * 0.9 : 0) - (e.defId === 'caster' ? 8 : 0);
+    ctx.save();
+    ctx.fillStyle = 'rgba(4,2,10,0.72)';
+    roundRect(ctx, e.x - w / 2 - 2, yy - 5, w + 4, 8, 3);
+    ctx.fill();
+    ctx.fillStyle = pct > 0.5 ? '#7dff8a' : pct > 0.25 ? '#ffd166' : '#ff4d6d';
+    roundRect(ctx, e.x - w / 2, yy - 3.4, Math.max(1, w * pct), 4.8, 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // aturdido: estrellas orbitando
+  if (e.stun > 0) {
+    for (let i = 0; i < 3; i++) {
+      const a = t * 5 + (i * Math.PI * 2) / 3;
+      const sx = e.x + Math.cos(a) * 16;
+      const sy = e.y - (e.boss ? 96 : 62) + Math.sin(a) * 6;
+      ctx.fillStyle = '#ffd166';
+      ctx.font = '700 12px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText('★', sx, sy);
+    }
+  }
+  // veneno
+  if (e.dot) {
+    ctx.fillStyle = 'rgba(125,255,106,0.8)';
+    for (let i = 0; i < 3; i++) {
+      const a = t * 4 + i * 2.1;
+      ctx.beginPath();
+      ctx.arc(e.x + Math.cos(a) * 14, e.y - 20 + Math.sin(a) * 8, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
+
+/** Demonio vectorial procedural (fallback sin arte). */
+function drawVectorDemon(ctx: CanvasRenderingContext2D, e: EnemyRuntime, t: number, walk: number, s: number): void {
   const bodyColor = e.hitFlash > 0 ? '#ffffff' : e.color;
   const darkColor = e.hitFlash > 0 ? '#ffd6de' : shade(e.color, -0.42);
   const glowColor = e.hitFlash > 0 ? '#ffffff' : '#ffe08a';
-  const s = e.size / 22;
 
   drawShadow(ctx, e.x, e.y, e.size * 1.15, e.flying ? 0.16 : 0.3);
 
@@ -740,6 +900,64 @@ export function drawParticle(ctx: CanvasRenderingContext2D, p: Particle): void {
     ctx.fill();
   }
   ctx.restore();
+}
+
+// ---------------------------------------------------------------------------
+// Plataformas multi-piso (estilo Grand Chase)
+// ---------------------------------------------------------------------------
+
+export function drawPlatforms(ctx: CanvasRenderingContext2D, stage: StageDef, t: number): void {
+  for (let i = 0; i < PLATFORMS.length; i++) {
+    const p = PLATFORMS[i];
+    const h = 18;
+    // cuerpo de losa de piedra
+    const g = ctx.createLinearGradient(0, p.y, 0, p.y + h);
+    g.addColorStop(0, shade(stage.palette.ground, 0.34));
+    g.addColorStop(0.35, shade(stage.palette.ground, 0.05));
+    g.addColorStop(1, '#08040f');
+    ctx.fillStyle = g;
+    roundRect(ctx, p.x, p.y, p.w, h, 5);
+    ctx.fill();
+    // canto superior brillante
+    ctx.fillStyle = 'rgba(255,255,255,0.2)';
+    ctx.fillRect(p.x + 3, p.y, p.w - 6, 2.4);
+    ctx.save();
+    ctx.globalAlpha = 0.55;
+    ctx.strokeStyle = stage.palette.accent;
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.moveTo(p.x + 3, p.y + 3.4);
+    ctx.lineTo(p.x + p.w - 3, p.y + 3.4);
+    ctx.stroke();
+    ctx.restore();
+    // luces rúnicas que pulsan
+    const runes = Math.max(2, Math.round(p.w / 110));
+    for (let r = 0; r < runes; r++) {
+      const rx = p.x + ((r + 0.5) * p.w) / runes;
+      const on = 0.4 + Math.sin(t * 2.4 + i * 1.7 + r * 2.1) * 0.3;
+      ctx.save();
+      ctx.globalAlpha = on;
+      ctx.fillStyle = stage.palette.accent;
+      ctx.shadowColor = stage.palette.accent;
+      ctx.shadowBlur = 6;
+      ctx.beginPath();
+      ctx.arc(rx, p.y + h * 0.62, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    // soportes suspendidos
+    ctx.save();
+    ctx.globalAlpha = 0.5;
+    ctx.strokeStyle = '#3a2f52';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(p.x + p.w * 0.2, p.y + h);
+    ctx.lineTo(p.x + p.w * 0.2, p.y + h + 10 + Math.sin(t * 1.8 + i) * 2);
+    ctx.moveTo(p.x + p.w * 0.8, p.y + h);
+    ctx.lineTo(p.x + p.w * 0.8, p.y + h + 10 + Math.cos(t * 1.6 + i) * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1202,6 +1420,8 @@ export interface DescentCine {
   artKey: string;
   t: number;
   dur: number;
+  /** Daño total del burst para el número gigante */
+  damage?: number;
 }
 
 function easeOutExpo(x: number): number {
@@ -1256,10 +1476,10 @@ export function drawDescentCinematic(
   // --- retrato del héroe entrando desde la derecha (easeOutExpo) ---
   if (art) {
     const slide = easeOutExpo(Math.min(1, p * 2.4));
-    const h = H * 0.72;
+    const h = H * 0.86;
     const w = h * (art.width / art.height);
     const ax = W * 0.62 - w * 0.5 + (1 - slide) * W * 0.9;
-    const ay = H * 0.5 - h * 0.46 + Math.sin(cine.t * 2.4) * 5;
+    const ay = H * 0.55 - h * 0.56 + Math.sin(cine.t * 2.4) * 5;
     ctx.save();
     ctx.shadowColor = color;
     ctx.shadowBlur = 34;
@@ -1322,6 +1542,28 @@ export function drawDescentCinematic(
     ctx.beginPath();
     ctx.arc(W * 0.62, H * 0.5, ringT * 900, 0, Math.PI * 2);
     ctx.stroke();
+    ctx.restore();
+  }
+
+  // --- número gigante de daño al impacto ---
+  const dmgT = p - 0.62;
+  if (dmgT > 0 && dmgT < 0.34 && cine.damage) {
+    const pop = dmgT < 0.12 ? easeOutExpo(dmgT / 0.12) : 1;
+    const fade = dmgT > 0.26 ? 1 - (dmgT - 0.26) / 0.08 : 1;
+    ctx.save();
+    ctx.translate(W * 0.5, H * 0.62);
+    ctx.scale(pop, pop);
+    ctx.globalAlpha = fade;
+    ctx.font = '900 64px "Trebuchet MS", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.lineWidth = 7;
+    ctx.strokeStyle = 'rgba(2,0,8,0.9)';
+    ctx.strokeText(String(cine.damage), 0, 0);
+    const dg = ctx.createLinearGradient(0, -40, 0, 20);
+    dg.addColorStop(0, '#ffffff');
+    dg.addColorStop(1, color);
+    ctx.fillStyle = dg;
+    ctx.fillText(String(cine.damage), 0, 0);
     ctx.restore();
   }
 
