@@ -1,0 +1,42 @@
+[1/34] GEN alise ...
+[2/34] GEN alise-crimson ...
+[3/34] GEN alise-midnight ...
+[4/34] GEN aria ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "young anime gunslinger woman, long flowing white hair with pale lavender inner gradient, light blue eyes, confident smirk, dark purple fitted combat coat with gold trim and sun emblem, aiming upward with dual glowing orange-white energy pistols, orange fire embers floating around her, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "young anime gunslinger woman, long flowing white hair, light blue eyes, crimson red ceremonial dress of the sun order with gold ornaments and white cape, dual glowing scarlet-gold energy pistols, burning sun halo behind her, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+🚀 Initializing Z-AI SDK...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "agile anime kunoichi girl, long crimson red hair tied with white ribbon, pale silver eyes, black and dark red shinobi outfit with long scarf, throwing multiple ice-blue glowing shurikens, frost crystals and snowflakes swirling, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+🎨 Generating image: "young anime gunslinger woman, long flowing pale blonde hair, glowing blue eyes, dark navy blue night military uniform of Drearia with silver buttons, dual glowing ice-blue energy pistols, moonlit night aura, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+Failed to make image generation request: 260 |                 headers: headers,
+261 |                 body: JSON.stringify(requestBody),
+262 |             });
+263 |             if (!response.ok) {
+264 |                 const errorBody = await response.text();
+265 |                 throw new Error(`API request failed with status ${response.status}: ${errorBody}`);
+                                ^
+error: API request failed with status 429: {"error":"Too many requests, please try again later"}
+      at createImageGeneration (/home/z/.bun/install/global/node_modules/z-ai-web-dev-sdk/dist/index.js:265:27)
+      at async handleImage (/home/z/.bun/install/global/node_modules/z-ai-web-dev-sdk/dist/cli.js:716:54)
+      at async main (/home/z/.bun/install/global/node_modules/z-ai-web-dev-sdk/dist/cli.js:1077:23)
+
+❌ Error: API request failed with status 429: {"error":"Too many requests, please try again later"}
+Failed to make image generation request: 260 |                 headers: headers,
+261 |                 body: JSON.stringify(requestBody),
+262 |             });
+263 |             if (!response.ok) {
+264 |                 const errorBody = await response.text();
+265 |                 throw new Error(`API request failed with status ${response.status}: ${errorBody}`);
+                                ^
+error: API request failed with status 429: {"error":"Too many requests, please try again later"}
+      at createImageGeneration (/home/z/.bun/install/global/node_modules/z-ai-web-dev-sdk/dist/index.js:265:27)
+      at async handleImage (/home/z/.bun/install/global/node_modules/z-ai-web-dev-sdk/dist/cli.js:716:54)
+      at async main (/home/z/.bun/install/global/node_modules/z-ai-web-dev-sdk/dist/cli.js:1077:23)
+
+❌ Error: API request failed with status 429: {"error":"Too many requests, please try again later"}
