@@ -148,6 +148,8 @@ export default function GameClient() {
     engineRef.current = engine;
     engine.start();
     setPhase('playing');
+    // gancho de depuración (QA: disparar cinemática y estado desde consola)
+    (window as unknown as { __aodEngine?: GameEngine }).__aodEngine = engine;
 
     const keys = new Set<string>();
     const syncJoystick = () => {

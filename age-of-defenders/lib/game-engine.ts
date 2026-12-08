@@ -40,6 +40,7 @@ import {
   drawBackground,
   drawBossBar,
   drawCore,
+  drawDescentCinematic,
   drawEnemySprite,
   drawHeroSprite,
   drawOffscreenPortalMarker,
@@ -51,6 +52,7 @@ import {
   heroArtKey,
   lerp,
   loadHeroArt,
+  type DescentCine,
 } from './game-render';
 
 export type { UpgradeChoice } from './game-types';
@@ -159,6 +161,7 @@ export class GameEngine {
   private running = false;
   private hudT = 0;
   private ended = false;
+  private cine: DescentCine | null = null;
 
   constructor(canvas: HTMLCanvasElement, opts: EngineOptions) {
     this.canvas = canvas;
@@ -171,7 +174,7 @@ export class GameEngine {
     this.coreMax = 2200 + opts.stage.id * 160;
     this.coreHp = this.coreMax;
     this.heroes = opts.party.map((def, i) =>
-      makeHero(def, opts.palettes[i] ?? makeFallbackPalette(), CORE_X + 80 + i * 44, LANE_MIN + 26 + (i % 3) * 30)
+      makeHero(def, opts.palettes[i] ?? makeFallbackPalette(), CORE_X + 60 + i * 56, LANE_MIN + 26 + (i % 3) * 30)
     );
     for (let i = 0; i < opts.party.length; i++) {
       const skin = opts.skinIds?.[i] ?? 'base';
@@ -279,6 +282,16 @@ export class GameEngine {
     const def = hero.def.burst;
     const el = hero.def.elements[0];
     const color = ELEMENTS[el].color;
+    // cinemática estilo Descent Skill (solo el héroe activo)
+    const skin = this.opts.skinIds?.[this.activeIdx] ?? 'base';
+    this.cine = {
+      name: hero.def.name,
+      title: def.name,
+      color,
+      artKey: heroArtKey(hero.def.id, skin),
+      t: 0,
+      dur: 1.7,
+    };
     this.pushEvent({ type: 'toast', text: def.name.toUpperCase() });
     this.burstParticles(hero.x, hero.y - 40, 26, color, 'spark');
     this.particles.push({
@@ -693,6 +706,15 @@ export class GameEngine {
       this.hitStop -= dt;
       dt *= 0.25;
     }
+    // cámara lenta durante el arranque de la cinemática de Descent Skill
+    if (this.cine) {
+      this.cine.t += dt;
+      if (this.cine.t >= this.cine.dur) {
+        this.cine = null;
+      } else if (this.cine.t < 0.5) {
+        dt *= 0.18;
+      }
+    }
     this.time += dt;
     if (this.comboT > 0) {
       this.comboT -= dt;
@@ -1075,7 +1097,7 @@ export class GameEngine {
       if (!h.alive) continue;
       const skin = this.opts.skinIds?.[i] ?? 'base';
       const art = this.arts.get(heroArtKey(h.def.id, skin)) ?? null;
-      drawables.push({ y: h.y, draw: () => drawHeroSprite(ctx, h, t, art) });
+      drawables.push({ y: h.y, draw: () => drawHeroSprite(ctx, h, t, art, i === this.activeIdx) });
     }
     for (const e of this.enemies) {
       if (e.dead) continue;
@@ -1114,6 +1136,12 @@ export class GameEngine {
       ctx.fillStyle = g;
       ctx.fillRect(0, 0, VIEW_W, VIEW_H);
       ctx.restore();
+    }
+
+    // cinemática de Descent Skill por encima de todo
+    if (this.cine) {
+      const art = this.arts.get(this.cine.artKey) ?? null;
+      drawDescentCinematic(ctx, this.cine, art);
     }
   }
 

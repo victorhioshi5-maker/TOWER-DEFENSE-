@@ -67,6 +67,16 @@ function removeFlatBackground(img: HTMLImageElement): HTMLCanvasElement | null {
   const ctx = canvas.getContext('2d', { willReadFrequently: true });
   if (!ctx) return null;
   ctx.drawImage(img, 0, 0);
+  // Si el PNG ya trae transparencia (limpieza offline), no se procesa:
+  // re-umbralizar podría comerse partes oscuras del personaje.
+  try {
+    const probe = ctx.getImageData(0, 0, w, 2).data;
+    let transparent = 0;
+    for (let i = 3; i < probe.length; i += 4) if (probe[i] < 200) transparent++;
+    if (transparent > probe.length / 8) return canvas;
+  } catch {
+    /* sin acceso a pixeles: continuar con el recorte clásico */
+  }
   let data: ImageData;
   try {
     data = ctx.getImageData(0, 0, w, h);
@@ -191,7 +201,8 @@ export function drawHeroSprite(
   ctx: CanvasRenderingContext2D,
   hero: HeroRuntime,
   t: number,
-  art: HTMLCanvasElement | null
+  art: HTMLCanvasElement | null,
+  isActive = true
 ): void {
   const el = ELEMENTS[hero.def.elements[0]];
   const running = Math.abs(hero.vx) > 12;
@@ -295,13 +306,26 @@ export function drawHeroSprite(
 
   ctx.restore();
 
-  // Nombre del héroe activo
-  ctx.save();
-  ctx.font = '800 10px "Trebuchet MS", sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillStyle = 'rgba(255,255,255,0.85)';
-  ctx.fillText(hero.def.name.toUpperCase(), hero.x, hero.y - HERO_DRAW_H - 14);
-  ctx.restore();
+  // Nombre y flecha del héroe activo únicamente
+  if (isActive) {
+    ctx.save();
+    ctx.font = '800 11px "Trebuchet MS", sans-serif';
+    ctx.textAlign = 'center';
+    const nm = hero.def.name.toUpperCase();
+    ctx.fillStyle = 'rgba(2,1,8,0.6)';
+    const tw = ctx.measureText(nm).width;
+    roundRect(ctx, hero.x - tw / 2 - 7, hero.y - HERO_DRAW_H - 26, tw + 14, 16, 8);
+    ctx.fill();
+    ctx.fillStyle = '#ffe08a';
+    ctx.fillText(nm, hero.x, hero.y - HERO_DRAW_H - 14);
+    ctx.beginPath();
+    ctx.moveTo(hero.x - 5, hero.y - HERO_DRAW_H - 9);
+    ctx.lineTo(hero.x + 5, hero.y - HERO_DRAW_H - 9);
+    ctx.lineTo(hero.x, hero.y - HERO_DRAW_H - 3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -851,37 +875,55 @@ export function drawBackground(
   const corruption = stage.corruption;
   // cielo
   const sky = ctx.createLinearGradient(0, 0, 0, VIEW_H);
-  sky.addColorStop(0, stage.palette.sky);
-  sky.addColorStop(0.72, shade(stage.palette.sky, -0.07));
+  sky.addColorStop(0, shade(stage.palette.sky, 0.06));
+  sky.addColorStop(0.55, stage.palette.sky);
+  sky.addColorStop(0.82, shade(stage.palette.sky, -0.16));
   sky.addColorStop(1, '#0a0512');
   ctx.fillStyle = sky;
   ctx.fillRect(0, 0, VIEW_W, VIEW_H);
 
+  // bandas de nebulosa (dos halos anchos que derivan lento)
+  for (let i = 0; i < 2; i++) {
+    const nx = ((i * 620 - camX * 0.05 + t * (i === 0 ? 6 : -4)) % (VIEW_W + 500) + VIEW_W + 500) % (VIEW_W + 500) - 250;
+    const ny = 120 + i * 90;
+    const g = ctx.createRadialGradient(nx, ny, 10, nx, ny, 260);
+    g.addColorStop(0, i === 0 ? 'rgba(176,107,255,0.20)' : 'rgba(80,180,255,0.14)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(nx - 260, ny - 260, 520, 520);
+  }
+
   // estrellas
-  for (let i = 0; i < 46; i++) {
+  for (let i = 0; i < 60; i++) {
     const sx = (hash(i * 7.3) * 1400 - camX * 0.04) % VIEW_W;
     const x = sx < 0 ? sx + VIEW_W : sx;
-    const y = hash(i * 3.1) * 220;
+    const y = hash(i * 3.1) * 230;
     const tw = 0.4 + hash(i * 9.7) * 0.6;
-    ctx.globalAlpha = (0.35 + Math.sin(t * 1.6 + i) * 0.25) * tw;
-    ctx.fillStyle = '#efe6ff';
-    ctx.fillRect(x, y, 1.7, 1.7);
+    ctx.globalAlpha = (0.4 + Math.sin(t * 1.6 + i) * 0.28) * tw;
+    ctx.fillStyle = i % 7 === 0 ? '#9fdcff' : '#efe6ff';
+    ctx.fillRect(x, y, 1.8, 1.8);
   }
   ctx.globalAlpha = 1;
 
-  // luna sangrienta
+  // luna sangrienta con halo doble
   const moonX = 760 - camX * 0.03;
-  const moonY = 92;
-  const mg = ctx.createRadialGradient(moonX, moonY, 10, moonX, moonY, 90);
-  mg.addColorStop(0, 'rgba(255,120,140,0.5)');
+  const moonY = 96;
+  const mg = ctx.createRadialGradient(moonX, moonY, 12, moonX, moonY, 120);
+  mg.addColorStop(0, 'rgba(255,120,140,0.42)');
+  mg.addColorStop(0.5, 'rgba(255,120,160,0.13)');
   mg.addColorStop(1, 'rgba(255,120,140,0)');
   ctx.fillStyle = mg;
   ctx.beginPath();
-  ctx.arc(moonX, moonY, 90, 0, Math.PI * 2);
+  ctx.arc(moonX, moonY, 120, 0, Math.PI * 2);
   ctx.fill();
-  ctx.fillStyle = corruption > 0.5 ? '#ffb3ad' : '#f5d9ff';
+  ctx.strokeStyle = 'rgba(255,170,180,0.28)';
+  ctx.lineWidth = 1.4;
   ctx.beginPath();
-  ctx.arc(moonX, moonY, 34, 0, Math.PI * 2);
+  ctx.arc(moonX, moonY, 58 + Math.sin(t * 1.2) * 3, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.fillStyle = corruption > 0.5 ? '#ffb3ad' : '#f7dcff';
+  ctx.beginPath();
+  ctx.arc(moonX, moonY, 36, 0, Math.PI * 2);
   ctx.fill();
   ctx.fillStyle = 'rgba(120,20,60,0.35)';
   ctx.beginPath();
@@ -890,14 +932,12 @@ export function drawBackground(
   ctx.fill();
 
   // capa lejana: skyline
-  ctx.fillStyle = shade(stage.palette.sky, -0.55);
-  drawSkyline(ctx, camX * 0.16, 300, 118, 27, 0.55);
-  // capa media: edificios rotos
-  ctx.fillStyle = shade(stage.palette.sky, -0.68);
-  drawSkyline(ctx, camX * 0.38 + 60, 360, 170, 19, 0.75 + corruption * 0.6);
+  drawSkyline(ctx, camX * 0.16, 300, 118, shade(stage.palette.sky, -0.5), 0.75, 0);
+  // capa media: edificios rotos con ventanas neón
+  drawSkyline(ctx, camX * 0.38 + 60, 360, 170, shade(stage.palette.sky, -0.66), 0.95 + corruption * 0.5, corruption);
   // venas de corrupción en capa media
   ctx.strokeStyle = stage.palette.accent;
-  ctx.globalAlpha = 0.24 + corruption * 0.3;
+  ctx.globalAlpha = 0.3 + corruption * 0.35;
   ctx.lineWidth = 2;
   for (let i = 0; i < 9; i++) {
     const bx = ((hash(i * 5.5) * 2600 - camX * 0.38) % 1400 + 1400) % 1400 - 200;
@@ -910,21 +950,46 @@ export function drawBackground(
   }
   ctx.globalAlpha = 1;
 
-  // niebla
-  ctx.fillStyle = stage.palette.fog;
-  ctx.fillRect(0, 240, VIEW_W, 160);
+  // niebla en dos bandas que derivan
+  for (let i = 0; i < 2; i++) {
+    const fy = 250 + i * 60;
+    ctx.save();
+    ctx.globalAlpha = 0.34 - i * 0.1;
+    ctx.fillStyle = stage.palette.fog;
+    const drift = ((t * (10 + i * 7) - camX * 0.12) % (VIEW_W + 240) + VIEW_W + 240) % (VIEW_W + 240) - 120;
+    ctx.beginPath();
+    ctx.moveTo(-20, fy + 40);
+    for (let x = -20; x <= VIEW_W + 20; x += 60) {
+      ctx.lineTo(x, fy + Math.sin((x + drift) * 0.011 + i * 2.2) * 16);
+    }
+    ctx.lineTo(VIEW_W + 20, fy + 90);
+    ctx.lineTo(-20, fy + 90);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
 
   // suelo
   const groundGrad = ctx.createLinearGradient(0, GROUND_Y - 10, 0, VIEW_H);
-  groundGrad.addColorStop(0, shade(stage.palette.ground, 0.04));
+  groundGrad.addColorStop(0, shade(stage.palette.ground, 0.16));
+  groundGrad.addColorStop(0.4, shade(stage.palette.ground, 0.02));
   groundGrad.addColorStop(1, '#060310');
   ctx.fillStyle = groundGrad;
   ctx.fillRect(0, GROUND_Y - 10, VIEW_W, VIEW_H - GROUND_Y + 10);
-  // borde de acera
-  ctx.fillStyle = shade(stage.palette.ground, 0.12);
+  // línea de acera brillante (guía del carril, estilo GrandChase)
+  ctx.fillStyle = 'rgba(255,255,255,0.14)';
   ctx.fillRect(0, GROUND_Y - 10, VIEW_W, 3);
+  ctx.save();
+  ctx.globalAlpha = 0.5;
+  ctx.strokeStyle = stage.palette.accent;
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(0, GROUND_Y - 12.5);
+  ctx.lineTo(VIEW_W, GROUND_Y - 12.5);
+  ctx.stroke();
+  ctx.restore();
   // baldosas y grietas brillantes (parallax 1:1)
-  ctx.strokeStyle = 'rgba(255,255,255,0.045)';
+  ctx.strokeStyle = 'rgba(255,255,255,0.07)';
   ctx.lineWidth = 1;
   const tileW = 64;
   const off = camX % tileW;
@@ -938,7 +1003,7 @@ export function drawBackground(
   for (let i = 0; i < 12; i++) {
     const cx = ((hash(i * 11.3) * WORLD_W - camX) % (VIEW_W + 200) + VIEW_W + 200) % (VIEW_W + 200) - 100;
     const cy = GROUND_Y + 18 + hash(i * 6.1) * 52;
-    ctx.globalAlpha = 0.3 + Math.sin(t * 2 + i) * 0.12;
+    ctx.globalAlpha = 0.35 + Math.sin(t * 2 + i) * 0.14;
     ctx.lineWidth = 1.6;
     ctx.beginPath();
     ctx.moveTo(cx, cy);
@@ -948,7 +1013,7 @@ export function drawBackground(
   }
   ctx.globalAlpha = 1;
   // escombros
-  ctx.fillStyle = 'rgba(255,255,255,0.05)';
+  ctx.fillStyle = 'rgba(255,255,255,0.06)';
   for (let i = 0; i < 14; i++) {
     const dx = ((hash(i * 13.7) * WORLD_W - camX) % (VIEW_W + 100) + VIEW_W + 100) % (VIEW_W + 100) - 50;
     const dy = GROUND_Y + 12 + hash(i * 4.9) * 56;
@@ -960,13 +1025,20 @@ export function drawBackground(
   for (let i = 0; i < emberCount; i++) {
     const ex = ((hash(i * 17.1) * 2000 + t * (9 + hash(i) * 16) - camX * 0.9) % (VIEW_W + 60) + VIEW_W + 60) % (VIEW_W + 60) - 30;
     const ey = 180 + hash(i * 3.7) * 320 - ((t * 14 * (0.4 + hash(i * 2.9))) % 260);
-    ctx.globalAlpha = 0.5 * Math.max(0, Math.min(1, (ey - 60) / 300));
+    ctx.globalAlpha = 0.55 * Math.max(0, Math.min(1, (ey - 60) / 300));
     ctx.fillStyle = i % 3 === 0 ? stage.palette.accent : '#ff9a5a';
     ctx.beginPath();
     ctx.arc(ex, ey, 1.4 + hash(i * 8.3) * 1.6, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.globalAlpha = 1;
+
+  // viñeta para profundidad
+  const vig = ctx.createRadialGradient(VIEW_W / 2, VIEW_H / 2, VIEW_H * 0.44, VIEW_W / 2, VIEW_H / 2, VIEW_H * 0.95);
+  vig.addColorStop(0, 'rgba(0,0,0,0)');
+  vig.addColorStop(1, 'rgba(1,0,6,0.5)');
+  ctx.fillStyle = vig;
+  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
 }
 
 function drawSkyline(
@@ -974,8 +1046,9 @@ function drawSkyline(
   offset: number,
   baseY: number,
   maxH: number,
-  count: number,
-  broken: number
+  bodyColor: string,
+  broken: number,
+  neon: number
 ): void {
   const span = 220;
   const start = -((offset % span) + span) % span;
@@ -984,22 +1057,47 @@ function drawSkyline(
     const x = start + i * span;
     const h = maxH * (0.4 + hash(idx * 3.7) * 0.6);
     const w = 60 + hash(idx * 7.9) * 70;
+    // cuerpo del edificio con degradado vertical (más claro arriba)
+    const bg = ctx.createLinearGradient(0, baseY - h, 0, baseY + 40);
+    bg.addColorStop(0, shade(bodyColor, 0.1));
+    bg.addColorStop(1, shade(bodyColor, -0.35));
+    ctx.fillStyle = bg;
     ctx.fillRect(x, baseY - h, w, h + 40);
-    // antena
+    // antena con luz roja parpadeante
     if (hash(idx * 2.3) > 0.6) {
       ctx.fillRect(x + w / 2 - 1, baseY - h - 22, 2, 22);
-    }
-    // ventanas rotas encendidas
-    if (hash(idx * 5.1) < broken) {
       ctx.save();
-      ctx.fillStyle = 'rgba(255,180,90,0.24)';
+      ctx.globalAlpha = 0.4 + Math.sin(offset * 0.05 + idx * 3) * 0.35;
+      ctx.fillStyle = '#ff5470';
+      ctx.beginPath();
+      ctx.arc(x + w / 2, baseY - h - 24, 2.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    // grid de ventanas encendidas (cálidas y frías mezcladas)
+    if (hash(idx * 5.1) < broken) {
       for (let wy = 0; wy < h - 20; wy += 18) {
         for (let wx = 6; wx < w - 8; wx += 16) {
-          if (hash(idx * 31.7 + wy * wx) > 0.82) {
+          const seed = hash(idx * 31.7 + wy * wx);
+          if (seed > 0.68) {
+            ctx.fillStyle = seed > 0.9 ? 'rgba(125,214,255,0.34)' : 'rgba(255,180,90,0.3)';
             ctx.fillRect(x + wx, baseY - h + 10 + wy, 5, 7);
           }
         }
       }
+    }
+    // letreros de neón verticales en la capa media
+    if (neon > 0 && hash(idx * 13.1) > 0.55) {
+      const nx = x + 10 + hash(idx * 17.3) * (w - 26);
+      const ny = baseY - h + 16;
+      const nh = 26 + hash(idx * 19.7) * 30;
+      const flick = 0.55 + Math.sin(offset * 0.09 + idx * 7.7) * 0.3;
+      ctx.save();
+      ctx.globalAlpha = Math.max(0.25, flick) * (0.5 + neon * 0.4);
+      ctx.fillStyle = hash(idx * 23.9) > 0.5 ? '#ff6bd6' : '#6be4ff';
+      ctx.shadowColor = ctx.fillStyle;
+      ctx.shadowBlur = 9;
+      ctx.fillRect(nx, ny, 4, nh);
       ctx.restore();
     }
   }
@@ -1091,6 +1189,147 @@ export function drawOffscreenPortalMarker(
   ctx.textAlign = 'center';
   ctx.fillText('PORTAL', x, VIEW_H / 2 + 30);
   ctx.restore();
+}
+
+// ---------------------------------------------------------------------------
+// Cinemática de Descent Skill (estilo GrandChase Mobile)
+// ---------------------------------------------------------------------------
+
+export interface DescentCine {
+  name: string;
+  title: string;
+  color: string;
+  artKey: string;
+  t: number;
+  dur: number;
+}
+
+function easeOutExpo(x: number): number {
+  return x >= 1 ? 1 : 1 - Math.pow(2, -10 * x);
+}
+
+export function drawDescentCinematic(
+  ctx: CanvasRenderingContext2D,
+  cine: DescentCine,
+  art: HTMLCanvasElement | null
+): void {
+  const { color, name, title } = cine;
+  const p = cine.t / cine.dur;
+  const W = VIEW_W;
+  const H = VIEW_H;
+
+  // --- oscurecimiento progresivo con flash de entrada ---
+  const dark = Math.min(1, p * 3.2) * 0.86;
+  ctx.fillStyle = `rgba(2,0,8,${dark})`;
+  ctx.fillRect(0, 0, W, H);
+
+  // --- líneas de velocidad radiales girando en color del elemento ---
+  const lines = 22;
+  ctx.save();
+  ctx.translate(W * 0.62, H * 0.52);
+  ctx.rotate(p * 1.4);
+  for (let i = 0; i < lines; i++) {
+    const a = (i / lines) * Math.PI * 2;
+    const inner = 130 + (i % 3) * 46;
+    const len = 150 + hash(i * 3.3) * 210;
+    ctx.save();
+    ctx.rotate(a);
+    ctx.globalAlpha = 0.16 + hash(i * 7.7) * 0.22;
+    ctx.strokeStyle = i % 4 === 0 ? '#ffffff' : color;
+    ctx.lineWidth = 2.2 + hash(i) * 2.6;
+    ctx.beginPath();
+    ctx.moveTo(inner, 0);
+    ctx.lineTo(inner + len, 0);
+    ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+
+  // --- resplandor del elemento detrás del retrato ---
+  const glowR = 200 + Math.sin(cine.t * 9) * 14;
+  const gg = ctx.createRadialGradient(W * 0.62, H * 0.5, 30, W * 0.62, H * 0.5, glowR);
+  gg.addColorStop(0, `${color}66`);
+  gg.addColorStop(1, `${color}00`);
+  ctx.fillStyle = gg;
+  ctx.fillRect(0, 0, W, H);
+
+  // --- retrato del héroe entrando desde la derecha (easeOutExpo) ---
+  if (art) {
+    const slide = easeOutExpo(Math.min(1, p * 2.4));
+    const h = H * 0.72;
+    const w = h * (art.width / art.height);
+    const ax = W * 0.62 - w * 0.5 + (1 - slide) * W * 0.9;
+    const ay = H * 0.5 - h * 0.46 + Math.sin(cine.t * 2.4) * 5;
+    ctx.save();
+    ctx.shadowColor = color;
+    ctx.shadowBlur = 34;
+    ctx.drawImage(art, ax, ay, w, h);
+    ctx.restore();
+  }
+
+  // --- barras diagonales de composición ---
+  ctx.save();
+  ctx.globalAlpha = 0.5;
+  ctx.fillStyle = color;
+  ctx.translate(0, H * 0.30);
+  ctx.rotate(-0.09);
+  ctx.fillRect(-40, 0, W + 80, 5);
+  ctx.globalAlpha = 0.28;
+  ctx.fillRect(-40, 12, W + 80, 2.4);
+  ctx.restore();
+
+  // --- textos ---
+  ctx.save();
+  ctx.textAlign = 'left';
+  const tx = 56;
+  // kicker
+  const kickIn = easeOutExpo(Math.min(1, Math.max(0, (p - 0.08) * 3)));
+  ctx.globalAlpha = kickIn;
+  ctx.font = '900 17px "Trebuchet MS", sans-serif';
+  ctx.fillStyle = color;
+  ctx.fillText('DESCENT SKILL', tx + (1 - kickIn) * 60, H * 0.40);
+  // nombre del burst
+  const titleIn = easeOutExpo(Math.min(1, Math.max(0, (p - 0.16) * 2.6)));
+  ctx.globalAlpha = titleIn;
+  ctx.font = '900 40px "Trebuchet MS", sans-serif';
+  const big = title.toUpperCase();
+  const grad = ctx.createLinearGradient(tx, H * 0.46, tx + 420, H * 0.52);
+  grad.addColorStop(0, '#ffffff');
+  grad.addColorStop(1, color);
+  ctx.fillStyle = grad;
+  ctx.fillText(big, tx + (1 - titleIn) * 80, H * 0.52);
+  // héroe
+  ctx.globalAlpha = kickIn * 0.9;
+  ctx.font = '800 15px "Trebuchet MS", sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.9)';
+  ctx.fillText(name.toUpperCase(), tx + 2, H * 0.575);
+  ctx.restore();
+
+  // --- flash blanco al impacto ---
+  const flashT = p - 0.62;
+  if (flashT > 0 && flashT < 0.22) {
+    ctx.fillStyle = `rgba(255,255,255,${(1 - flashT / 0.22) * 0.85})`;
+    ctx.fillRect(0, 0, W, H);
+  }
+
+  // --- anillo de onda expansiva ---
+  const ringT = p - 0.62;
+  if (ringT > 0) {
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, 1 - ringT * 2.6);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.arc(W * 0.62, H * 0.5, ringT * 900, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // --- desvanecimiento final ---
+  if (p > 0.84) {
+    ctx.fillStyle = `rgba(2,0,8,${(p - 0.84) / 0.16})`;
+    ctx.fillRect(0, 0, W, H);
+  }
 }
 
 export { lerp };
