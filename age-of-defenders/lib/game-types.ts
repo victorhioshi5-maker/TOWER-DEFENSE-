@@ -1,0 +1,174 @@
+import type { HeroDef, ElementId } from './data';
+
+export interface Palette {
+  hair: string;
+  eye: string;
+  outfit: string;
+  skin: string;
+}
+
+export interface HeroRuntime {
+  def: HeroDef;
+  palette: Palette;
+  hp: number;
+  maxHp: number;
+  atk: number;
+  range: number;
+  atkSpeed: number;
+  speed: number;
+  crit: number;
+  lifesteal: number;
+  burstGain: number;
+  cdMult: number;
+  level: number;
+  upgrades: Record<string, number>;
+  burstCharge: number; // 0..100
+  cooldowns: { attack: number; skill1: number; skill2: number };
+  buffTime: number;
+  buffMult: number;
+  anim: number;
+  flash: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  facing: 1 | -1;
+  attackAnim: number;
+  hitAnim: number;
+  alive: boolean;
+  respawn: number;
+  nodeIndex: number;
+}
+
+export interface EnemyRuntime {
+  id: number;
+  defId: string;
+  name: string;
+  hp: number;
+  maxHp: number;
+  atk: number;
+  speed: number;
+  range: number;
+  size: number;
+  color: string;
+  element: ElementId;
+  boss: boolean;
+  flying: boolean;
+  x: number;
+  y: number;
+  facing: 1 | -1;
+  attackCd: number;
+  attackAnim: number;
+  hitFlash: number;
+  slow: number;
+  stun: number;
+  dot: { dps: number; time: number } | null;
+  dead: boolean;
+  reachedCore: boolean;
+  seed: number;
+}
+
+export interface Projectile {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  damage: number;
+  element: ElementId;
+  color: string;
+  radius: number;
+  life: number;
+  owner: 'hero' | 'enemy';
+  pierce: number;
+  trail: Array<{ x: number; y: number }>;
+}
+
+export interface Particle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  life: number;
+  maxLife: number;
+  size: number;
+  color: string;
+  gravity: number;
+  kind: 'spark' | 'ring' | 'text' | 'smoke';
+  text?: string;
+}
+
+export interface Summon {
+  x: number;
+  y: number;
+  life: number;
+  maxLife: number;
+  damage: number;
+  attackCd: number;
+  color: string;
+  element: ElementId;
+  owner: string;
+}
+
+export interface UpgradeChoice {
+  id: string;
+  name: string;
+  desc: string;
+  stat: string;
+  value: number;
+  branch: string;
+}
+
+export const UPGRADE_POOL: UpgradeChoice[] = [
+  { id: 'atk1', name: 'Filo Infuso', desc: '+12% de ataque', stat: 'atkPct', value: 12, branch: 'Ofensiva' },
+  { id: 'atk2', name: 'Sobrecarga', desc: '+15% de ataque', stat: 'atkPct', value: 15, branch: 'Ofensiva' },
+  { id: 'atk3', name: 'Éxtasis de Batalla', desc: '+20% ATK y +6% crítico', stat: 'atkPct', value: 20, branch: 'Ofensiva' },
+  { id: 'hp1', name: 'Piel de Hierro', desc: '+16% de vida', stat: 'hpPct', value: 16, branch: 'Defensa' },
+  { id: 'hp2', name: 'Barrera Vital', desc: '+20% de vida', stat: 'hpPct', value: 20, branch: 'Defensa' },
+  { id: 'hp3', name: 'Inquebrantable', desc: '+24% HP y +8% robo de vida', stat: 'hpPct', value: 24, branch: 'Defensa' },
+  { id: 'asp1', name: 'Reflejos de Combate', desc: '+10% velocidad de ataque', stat: 'atkSpeedPct', value: 10, branch: 'Técnica' },
+  { id: 'asp2', name: 'Resonancia de Alma', desc: '+18% generación de Burst', stat: 'burstPct', value: 18, branch: 'Técnica' },
+  { id: 'asp3', name: 'Maestría Absoluta', desc: '+12% vel. de ataque', stat: 'atkSpeedPct', value: 12, branch: 'Técnica' },
+];
+
+export function applyUpgrade(hero: HeroRuntime, choice: UpgradeChoice): void {
+  hero.upgrades[choice.stat] = (hero.upgrades[choice.stat] ?? 0) + choice.value;
+  hero.level += 1;
+  recalcHero(hero);
+}
+
+export function recalcHero(hero: HeroRuntime): void {
+  const u = hero.upgrades;
+  const base = hero.def.stats;
+  const hpMult = 1 + (u.hpPct ?? 0) / 100;
+  const atkMult = 1 + (u.atkPct ?? 0) / 100;
+  const aspMult = 1 + (u.atkSpeedPct ?? 0) / 100;
+  const maxHp = Math.round(base.hp * hpMult);
+  const ratio = hero.maxHp > 0 ? hero.hp / hero.maxHp : 1;
+  hero.maxHp = maxHp;
+  hero.hp = Math.min(maxHp, Math.max(1, Math.round(maxHp * ratio)));
+  hero.atk = base.atk * atkMult;
+  hero.range = base.range * (1 + (u.rangePct ?? 0) / 100);
+  hero.atkSpeed = base.atkSpeed * aspMult;
+  hero.speed = base.speed * (1 + (u.movePct ?? 0) / 100);
+  hero.crit = (u.critChance ?? 0) / 100;
+  hero.lifesteal = (u.lifesteal ?? 0) / 100;
+  hero.burstGain = 1 + (u.burstPct ?? 0) / 100;
+  hero.cdMult = 1 - Math.min(0.5, (u.cdPct ?? 0) / 100);
+}
+
+export function makeHero(def: HeroDef, palette: Palette, x: number, y: number): HeroRuntime {
+  const hero: HeroRuntime = {
+    def, palette,
+    hp: def.stats.hp, maxHp: def.stats.hp,
+    atk: def.stats.atk, range: def.stats.range, atkSpeed: def.stats.atkSpeed,
+    speed: def.stats.speed, crit: 0, lifesteal: 0, burstGain: 1, cdMult: 1,
+    level: 1, upgrades: {}, burstCharge: 0,
+    cooldowns: { attack: 0, skill1: 0, skill2: 0 },
+    buffTime: 0, buffMult: 1,
+    anim: Math.random() * Math.PI * 2,
+    flash: 0, x, y, vx: 0, vy: 0, facing: 1,
+    attackAnim: 0, hitAnim: 0, alive: true, respawn: 0, nodeIndex: 0,
+  };
+  recalcHero(hero);
+  return hero;
+}

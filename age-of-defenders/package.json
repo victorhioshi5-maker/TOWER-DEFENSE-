@@ -1,0 +1,23 @@
+{
+  "name": "age-of-defenders-demon-souls",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Age of Defenders: Demon Souls — RPG de defensa lateral anime para móvil (Next.js export estático)",
+  "scripts": {
+    "dev": "next dev -H 0.0.0.0 -p 3000",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "next": "16.5.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "^5.9.0"
+  }
+}
