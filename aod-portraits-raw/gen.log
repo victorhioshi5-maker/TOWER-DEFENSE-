@@ -40,3 +40,199 @@ error: API request failed with status 429: {"error":"Too many requests, please t
       at async main (/home/z/.bun/install/global/node_modules/z-ai-web-dev-sdk/dist/cli.js:1077:23)
 
 ❌ Error: API request failed with status 429: {"error":"Too many requests, please try again later"}
+✅ File saved to: /home/z/my-project/aod-portraits-raw/alise.png
+🎉 Image generation completed!
+✅ File saved to: /home/z/my-project/aod-portraits-raw/alise-crimson.png
+🎉 Image generation completed!
+[5/34] GEN aria-azure ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "agile anime kunoichi girl, long blue hair, pale blue eyes, blue ice clan outfit with white fur trim and lotus ornament, throwing glowing sapphire shurikens, frozen lotus flowers around her, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/aria-azure.png
+🎉 Image generation completed!
+[6/34] GEN aria-onyx ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "agile anime kunoichi girl, long dark crimson hair, glowing pink eyes, black infiltration suit with crimson sash and face mask pulled down, throwing black-red shadow shurikens, dark smoke wisps, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/aria-onyx.png
+🎉 Image generation completed!
+[7/34] GEN erian ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "young male anime martial artist, messy pink hair, fierce red eyes, dark purple sleeveless gi with bandaged fists, electrified gauntlets crackling with bright yellow lightning, dynamic fighting stance, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/erian.png
+🎉 Image generation completed!
+[8/34] GEN erian-sakura ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "young male anime martial artist, messy pink hair, red eyes, pink and white sakura dojo training uniform with black belt, fists wrapped in glowing pink electrified wraps, cherry blossom petals flying, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/erian-sakura.png
+🎉 Image generation completed!
+[9/34] GEN erian-violet ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "young male anime martial artist, wavy violet purple hair, golden eyes, experimental dark combat suit with glowing purple circuit lines, gauntlets emitting violet plasma lightning, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/erian-violet.png
+🎉 Image generation completed!
+[10/34] GEN elian ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "graceful anime sword dancer girl, long pink hair in high ponytail, red eyes, dark purple armor dress with gold accents, dual glowing white-gold swords crossed in radiant slash, beams of holy light, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/elian.png
+🎉 Image generation completed!
+[11/34] GEN elian-ivory ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "graceful anime sword dancer girl, long platinum white hair, golden eyes, white and ivory ceremonial knight armor with gold filigree, dual elegant glowing swords, marble cathedral light rays, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/elian-ivory.png
+🎉 Image generation completed!
+[12/34] GEN elian-rose ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "graceful anime sword dancer girl, long rose pink hair, glowing rose-red eyes, black dress with deep red rose ornaments and torn red moon cape, dual black swords with rose-red glow, red moon behind, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/elian-rose.png
+🎉 Image generation completed!
+[13/34] GEN nova ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "cool anime sniper young man, golden blond hair, sharp ice-blue eyes, black navy tactical long coat with high collar, aiming a futuristic void rifle with purple dark-energy scope, small swirling black hole orb floating beside him, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/nova.png
+🎉 Image generation completed!
+[14/34] GEN nova-gold ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "cool anime sniper young man, golden blond hair, blue eyes, golden royal guard gala uniform with white epaulettes and medals, ornate gold rifle, royal golden aura and floating medals, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/nova-gold.png
+🎉 Image generation completed!
+[15/34] GEN nova-cobalt ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "cool anime sniper young man, dark cobalt blue hair, glowing cyan eyes, cobalt and black stealth assault camouflage suit, matte black rifle with blue energy core, night surveillance drones around, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/nova-cobalt.png
+🎉 Image generation completed!
+[16/34] GEN lucia ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "gentle anime summoner girl, long light blue hair with star hairpins, mint green eyes, starry navy blue dress with constellation patterns, palm raised summoning glowing pink star spirits orbiting around her hand, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/lucia.png
+🎉 Image generation completed!
+[17/34] GEN lucia-pearl ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "gentle anime summoner girl, long pearl white hair, green eyes, white lunar priestess robe with pearl ornaments and veil, summoning silver moon spirits, crescent moon halo, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/lucia-pearl.png
+🎉 Image generation completed!
+[18/34] GEN lucia-aqua ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "gentle anime summoner girl, long aqua blue hair, green eyes, deep sea diving suit with glass bubble helmet open, glowing turquoise water spirits swimming around, bubbles, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/lucia-aqua.png
+🎉 Image generation completed!
+[19/34] GEN dhan ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "stoic anime executioner man, slick silver-gray hair, glowing red eyes, long black executioner coat with three-color trim of red purple and white, dual ornate desert eagle pistols, three flames of red purple and gold orbiting him, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/dhan.png
+🎉 Image generation completed!
+[20/34] GEN dhan-ash ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "stoic anime executioner man, white ash-blond hair, ember orange eyes, white ash executioner long coat with burned edges, dual silver pistols, drifting white ash and orange embers, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/dhan-ash.png
+🎉 Image generation completed!
+[21/34] GEN dhan-crimson ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "stoic anime duelist man, slick dark red hair, glowing crimson eyes, elegant crimson red duelist suit with black gloves, dual engraved red-gold pistols, red rose petals and smoke, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/dhan-crimson.png
+🎉 Image generation completed!
+[22/34] GEN yuri ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "bold anime heavy gunner girl, short orange hair under black military beret, green eyes, olive military jacket with ammo belts, resting a massive grenade launcher on her shoulder, orange explosions and dust behind, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/yuri.png
+🎉 Image generation completed!
+[23/34] GEN yuri-olive ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "bold anime heavy gunner girl, short olive-green hair, green eyes, olive green campaign uniform with scarf and goggles, heavy mortar launcher, green signal flares, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/yuri-olive.png
+🎉 Image generation completed!
+[24/34] GEN yuri-blaze ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "bold anime heavy gunner girl, long fiery orange hair, amber eyes, dark heat-resistant suit with orange glowing lines, heavy flame launcher, blazing fire swirl, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/yuri-blaze.png
+🎉 Image generation completed!
+[25/34] GEN jauren ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "mysterious anime spellcaster boy, dark green messy hair, sky blue eyes, dark emerald hooded robe with page ornaments, a huge floating ancient grimoire with glowing green pages, dark wispy spirits emerging from the book, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/jauren.png
+🎉 Image generation completed!
+[26/34] GEN jauren-emerald ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "mysterious anime spellcaster boy, emerald green hair, gold eyes, emerald archivist robe with golden clasps and library sash, floating grimoire with golden glowing pages, green ink runes, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/jauren-emerald.png
+🎉 Image generation completed!
+[27/34] GEN jauren-shadow ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "mysterious anime spellcaster boy, black hair, glowing pink eyes, black shadow order robe with pink stitching, floating black grimoire with pink glowing pages, pink shadow spirits, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/jauren-shadow.png
+🎉 Image generation completed!
+[28/34] GEN seres ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "imposing anime lancer knight, short black hair, golden glowing eyes, heavy dark plate armor with gold trim, long black and gold halberd lance planted on the ground, eclipse halo of light and darkness behind, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/seres.png
+🎉 Image generation completed!
+[29/34] GEN seres-silver ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "imposing anime lancer knight, silver-white short hair, calm blue eyes, polished silver moon royal knight armor with blue cape, long silver lance, moonlight glow, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/seres-silver.png
+🎉 Image generation completed!
+[30/34] GEN seres-obsidian ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "imposing anime lancer knight, black hair, glowing red eyes, black obsidian demon armor with jagged edges and red glowing cracks, long black lance with red demon core, dark red aura, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/seres-obsidian.png
+🎉 Image generation completed!
+[31/34] GEN alucia-joker ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "young anime card magician girl, long crimson red hair with ahoge, purple eyes, playful smirk, golden infernal casino gala tailcoat with black and gold joker motifs, fanning glowing golden burning playing cards, golden lightning sparks, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+Failed to make image generation request: 260 |                 headers: headers,
+261 |                 body: JSON.stringify(requestBody),
+262 |             });
+263 |             if (!response.ok) {
+264 |                 const errorBody = await response.text();
+265 |                 throw new Error(`API request failed with status ${response.status}: ${errorBody}`);
+                                ^
+error: API request failed with status 400: {"contentFilter":[{"level":2,"role":"user"}],"error":{"code":"1301","message":"系统检测到输入或生成内容可能包含不安全或敏感内容，请您避免输入易产生敏感内容的提示语，感谢您的配合。"}}
+      at createImageGeneration (/home/z/.bun/install/global/node_modules/z-ai-web-dev-sdk/dist/index.js:265:27)
+      at async handleImage (/home/z/.bun/install/global/node_modules/z-ai-web-dev-sdk/dist/cli.js:716:54)
+      at async main (/home/z/.bun/install/global/node_modules/z-ai-web-dev-sdk/dist/cli.js:1077:23)
+
+❌ Error: API request failed with status 400: {"contentFilter":[{"level":2,"role":"user"}],"error":{"code":"1301","message":"系统检测到输入或生成内容可能包含不安全或敏感内容，请您避免输入易产生敏感内容的提示语，感谢您的配合。"}}
+[32/34] GEN alucia-white ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "young anime card magician girl, long crimson red hair with ahoge, purple eyes, elegant white inverted court dress with red ribbons, fanning glowing white playing cards with red fire, white lightning sparks, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/alucia-white.png
+🎉 Image generation completed!
+[33/34] GEN mercireless-ash ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "young anime male summoner, messy ash-gray hair, dark eyes, worn gray-green cloak over dark clothes, right hand skeletal claw with pale green hellfire, floating scorched grimoire book with chains and faint green runes, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/mercireless-ash.png
+🎉 Image generation completed!
+[34/34] GEN mercireless-void ...
+🚀 Initializing Z-AI SDK...
+🎨 Generating image: "young anime male summoner, black hair with white streak, pitch black sclera eyes, black void armor with torn deep purple cape, right hand skeletal claw with intense green soul fire and orange flames, large floating awakened grimoire with horns chains and glowing red runes, white wind swirl, anime illustration, cel shaded, dark fantasy, clean very light gray plain background, three-quarter body shot, sharp lineart, vibrant colors, high quality detailed character art"
+📐 Size: 864x1152
+✅ File saved to: /home/z/my-project/aod-portraits-raw/mercireless-void.png
+🎉 Image generation completed!
+TODAS LAS IMAGENES TERMINADAS

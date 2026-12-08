@@ -5,7 +5,6 @@ import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import {
   DIFFICULTY_BY_ID,
-  ELEMENTS,
   HERO_BY_ID,
   STAGE_BY_ID,
   type DifficultyId,
@@ -14,6 +13,7 @@ import {
 import { activePalette, getActiveProfile, recordVictory, type VictoryReward } from '@/lib/save';
 import { GameEngine, type HudState, type UpgradeChoice } from '@/lib/game-engine';
 import type { Palette } from '@/lib/game-types';
+import HeroPortrait from '@/components/ui/HeroPortrait';
 import Joystick from './Joystick';
 
 type Phase = 'loading' | 'playing' | 'upgrade' | 'victory' | 'defeat' | 'paused' | 'invalid';
@@ -36,10 +36,22 @@ const DEFAULT_HUD: HudState = {
   invincible: false,
   corruption: 0,
   paused: false,
+  time: 0,
+  damage: 0,
+  dps: 0,
+  autoSkill: false,
+  autoMove: false,
+  boss: null,
 };
 
-function portraitSrc(heroId: string, skinId: string): string {
-  return `/assets/characters/${heroId}${skinId === 'base' ? '' : `-${skinId}`}.png`;
+function formatTime(seconds: number): string {
+  const m = Math.floor(seconds / 60);
+  const s = Math.floor(seconds % 60);
+  return `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function cdPct(value: number, max: number): number {
+  return Math.max(0, Math.min(100, (value / max) * 100));
 }
 
 export default function GameClient() {
@@ -98,6 +110,7 @@ export default function GameClient() {
     if (party.length > diff.partyMax) party = party.slice(0, diff.partyMax);
 
     const palettes: Palette[] = party.map((h) => activePalette(profile, h));
+    const skinIds = party.map((h) => profile.activeSkin[h.id] ?? 'base');
     const canvas = canvasRef.current;
     if (!canvas) return;
 
@@ -108,6 +121,7 @@ export default function GameClient() {
       difficulty: diff,
       party,
       palettes,
+      skinIds,
       isAdmin: profile.isAdmin,
       invincible: profile.adminInvincible,
       onEvent: (event) => {
@@ -159,9 +173,18 @@ export default function GameClient() {
       else if (key === 'e') engine.skill(1);
       else if (key === ' ') engine.burst();
       else if (key === 'p') {
-        engine.setPaused(true);
-        setPhase((p) => (p === 'paused' ? 'playing' : 'paused'));
-        if (phase !== 'paused') engine.setPaused(false);
+        if (engineRef.current?.getAutoMove() === undefined) return;
+        setPhase((prev) => {
+          if (prev === 'paused') {
+            engine.setPaused(false);
+            return 'playing';
+          }
+          if (prev === 'playing') {
+            engine.setPaused(true);
+            return 'paused';
+          }
+          return prev;
+        });
       } else if (/^[1-7]$/.test(key)) engine.switchHero(Number(key) - 1);
     };
     const onKeyUp = (e: KeyboardEvent) => {
@@ -221,9 +244,7 @@ export default function GameClient() {
   const corePct = Math.max(0, Math.min(100, (hud.coreHp / Math.max(1, hud.coreMax)) * 100));
   const activeHero = hud.heroes[hud.active];
   const activeDef = activeHero ? HERO_BY_ID[activeHero.id] : null;
-  const skinId = activeDef ? (getActiveProfile()?.activeSkin[activeDef.id] ?? 'base') : 'base';
-
-  const cdPct = (value: number, max: number) => Math.max(0, Math.min(100, (value / max) * 100));
+  const profile = getActiveProfile();
 
   return (
     <div className="game-shell">
@@ -231,50 +252,71 @@ export default function GameClient() {
         <canvas ref={canvasRef} className="game-canvas" />
       </div>
 
-      <div className="game-hud">
-        <div className="hud-left">
-          <div className="hud-pill">
-            <span className="pink">OLEADA</span> {hud.wave}/{hud.totalWaves}
-            <span className="muted">·</span>
-            <span>{hud.enemies} enemigos</span>
+      {/* ------------------------------------------------ barra superior estilo GrandChase */}
+      <div className="gch-top">
+        <div className="gch-top-left">
+          <div className="gch-progress">
+            {Array.from({ length: hud.totalWaves }).map((_, i) => (
+              <i key={i} className={i < hud.wave - 1 ? 'done' : i === hud.wave - 1 ? 'current' : ''} />
+            ))}
           </div>
-          <div className="hud-pill">
-            <span className="gold">NÚCLEO</span>
-            <div className="hud-core-bar">
-              <div className="hud-core-fill" style={{ width: `${corePct}%` }} />
+          <div className="gch-corebar">
+            <span className="gch-corelabel">NÚCLEO</span>
+            <div className="gch-coretrack">
+              <div className="gch-corefill" style={{ width: `${corePct}%` }} />
             </div>
-            <span className="tiny">{Math.round(corePct)}%</span>
           </div>
-          {hud.combo > 1 && (
-            <div className="hud-pill" style={{ color: 'var(--gold)' }}>
-              COMBO ×{hud.combo}
-            </div>
-          )}
-          {hud.invincible && (
-            <div className="hud-pill" style={{ color: 'var(--gold)' }}>
-              INVENCIBLE
+          {hud.boss && (
+            <div className="gch-bossmini">
+              <span>{hud.boss.name}</span>
+              <div>
+                <i style={{ width: `${Math.max(0, (hud.boss.hp / Math.max(1, hud.boss.max)) * 100)}%` }} />
+              </div>
             </div>
           )}
         </div>
-
-        <div className="hud-right">
-          <button className="hud-btn" onClick={pause} aria-label="Pausa">
+        <div className="gch-top-right">
+          <div className="gch-timer">{formatTime(hud.time)}</div>
+          <button
+            className={`gch-auto ${hud.autoSkill ? 'on' : ''}`}
+            onClick={() => engineRef.current?.setAutoSkill(!hud.autoSkill)}
+          >
+            Auto<br />Skill
+          </button>
+          <button
+            className={`gch-auto ${hud.autoMove ? 'on' : ''}`}
+            onClick={() => engineRef.current?.setAutoMove(!hud.autoMove)}
+          >
+            Auto<br />Move
+          </button>
+          <button className="gch-pause" onClick={pause} aria-label="Pausa">
             II
           </button>
           {hud.isAdmin && (
-            <button
-              className="hud-btn"
-              style={{ fontSize: 9 }}
-              onClick={() => engineRef.current?.adminKillWave()}
-            >
+            <button className="gch-admin" onClick={() => engineRef.current?.adminKillWave()}>
               MATAR
             </button>
           )}
         </div>
       </div>
 
+      {/* ------------------------------------------------ panel de daño / DPS */}
+      <div className="gch-dmg">
+        <div className="gch-dmg-row">
+          <span>Damage</span>
+          <b>{hud.damage.toLocaleString('es-PE')}</b>
+        </div>
+        <div className="gch-dmg-row dps">
+          <span>DPS</span>
+          <b>{hud.dps.toLocaleString('es-PE')}</b>
+        </div>
+        {hud.combo > 1 && <div className="gch-combo">COMBO ×{hud.combo}</div>}
+        {hud.invincible && <div className="gch-combo gold">INVENCIBLE</div>}
+      </div>
+
       <Joystick onChange={(x, y) => engineRef.current?.setJoystick(x, y)} />
 
+      {/* ------------------------------------------------ acciones */}
       <div className="action-cluster">
         <button
           className="action-btn attack"
@@ -293,7 +335,7 @@ export default function GameClient() {
           }}
         >
           ESQ
-          <div className="cd-mask" style={{ ['--cd' as string]: `${cdPct(hud.dodgeCd, 2.2)}%` }} />
+          <div className="cd-mask" style={{ ['--cd' as string]: `${cdPct(hud.dodgeCd, 1.6)}%` }} />
         </button>
         <button
           className={`action-btn skill1 ${hud.skill1Cd > 0 ? 'cooldown' : ''}`}
@@ -331,23 +373,38 @@ export default function GameClient() {
             engineRef.current?.burst();
           }}
         >
-          BURST
+          {hud.burstReady ? '⚡' : `${Math.round(activeHero?.burst ?? 0)}%`}
+          <div className="cd-mask" style={{ ['--cd' as string]: `${100 - Math.min(100, activeHero?.burst ?? 0)}%` }} />
         </button>
       </div>
 
-      <div className="hero-switcher">
+      {/* ------------------------------------------------ barra del escuadrón */}
+      <div className="gch-party">
         {hud.heroes.map((h, i) => {
           const def = HERO_BY_ID[h.id];
           if (!def) return null;
-          const skin = getActiveProfile()?.activeSkin[h.id] ?? 'base';
+          const skin = profile?.activeSkin[h.id] ?? 'base';
+          const hpPct = Math.max(0, Math.min(100, (h.hp / Math.max(1, h.maxHp)) * 100));
+          const s1 = Math.ceil(h.skill1Cd);
+          const s2 = Math.ceil(h.skill2Cd);
           return (
             <button
               key={h.id}
-              className={`switch-portrait ${i === hud.active ? 'active' : ''} ${h.alive ? '' : 'dead'}`}
+              className={`gch-slot ${i === hud.active ? 'active' : ''} ${h.alive ? '' : 'dead'}`}
               onClick={() => engineRef.current?.switchHero(i)}
-              title={`${def.name} · ${h.alive ? 'Cambiar' : 'Caído'}`}
+              title={`${def.name} — ${def.epithet}`}
             >
-              <img src={portraitSrc(h.id, skin)} alt={def.name} />
+              <div className="gch-portrait">
+                <HeroPortrait hero={def} skinId={skin} alt={def.name} />
+                <span className="gch-lv">{h.level}</span>
+              </div>
+              <div className="gch-slot-hp">
+                <i style={{ width: `${hpPct}%` }} />
+              </div>
+              <div className="gch-slot-skills">
+                <span className={s1 > 0 ? 'cd' : ''}>{s1 > 0 ? s1 : 'S1'}</span>
+                <span className={s2 > 0 ? 'cd' : ''}>{s2 > 0 ? s2 : 'S2'}</span>
+              </div>
               <div className="switch-burst">
                 <i style={{ width: `${h.burst}%` }} />
               </div>
@@ -371,7 +428,7 @@ export default function GameClient() {
             </div>
             <p className="panel-sub center" style={{ marginTop: 6 }}>
               Oleada {hud.wave} superada. Elige una mejora del árbol de habilidades. Tus aliados
-              reciben +6% ATK y +6% HP automáticamente.
+              reciben +4% automáticamente.
             </p>
             <div className="upgrade-cards">
               {choices.map((choice) => (
@@ -458,8 +515,8 @@ export default function GameClient() {
               El núcleo ha caído
             </div>
             <p className="panel-sub center" style={{ marginTop: 8 }}>
-              Drearia necesita otro intento. Prueba a cambiar el escuadrón, subir el pity del gacha
-              o elegir mejoras defensivas entre oleadas.
+              Los demonios atravesaron la defensa. Activa Auto Move para interceptarlos antes del
+              portal o cambia el escuadrón.
             </p>
             <div className="quick-actions" style={{ marginTop: 14 }}>
               <button className="btn btn-primary" onClick={retry}>
@@ -492,8 +549,8 @@ export default function GameClient() {
               </button>
             </div>
             <p className="tiny muted center" style={{ marginTop: 10 }}>
-              Teclado: WASD mover · J atacar · L saltar · K esquivar · Q/E habilidades · Espacio
-              Burst · 1–7 cambiar héroe
+              Teclado: WASD mover · J atacar · L saltar · K esquivar (Parry) · Q/E habilidades ·
+              Espacio Burst · 1–7 cambiar héroe
             </p>
           </div>
         </div>

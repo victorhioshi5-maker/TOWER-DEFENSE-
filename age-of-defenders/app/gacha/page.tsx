@@ -6,6 +6,7 @@ import { GACHA_COST, GACHA_PITY_MAX, GACHA_PITY_STEP, HEROES, HERO_BY_ID } from 
 import { canAffordPull, gachaPool, performPulls, type PullResult } from '@/lib/save';
 import { useActiveProfile } from '@/lib/use-active-profile';
 import TopBar from '@/components/ui/TopBar';
+import HeroPortrait from '@/components/ui/HeroPortrait';
 
 interface PullView {
   result: PullResult;
@@ -77,11 +78,7 @@ export default function GachaPage() {
       <TopBar profile={profile} />
 
       <section className="gacha-banner">
-        <img
-          className="gacha-banner-art"
-          src={`/assets/characters/${featured.id}.png`}
-          alt={featured.name}
-        />
+        <HeroPortrait hero={featured} className="gacha-banner-art" alt={featured.name} />
         <div>
           <div className="tag" style={{ borderColor: 'rgba(255,209,102,0.4)', color: 'var(--gold)' }}>
             Invocación demoníaca
@@ -167,10 +164,7 @@ export default function GachaPage() {
                 >
                   <div className="pull-portrait">
                     {hero ? (
-                      <img
-                        src={`/assets/characters/${hero.id}${skinId === 'base' ? '' : `-${skinId}`}.png`}
-                        alt={hero.name}
-                      />
+                      <HeroPortrait hero={hero} skinId={skinId} alt={hero.name} />
                     ) : (
                       <div
                         style={{

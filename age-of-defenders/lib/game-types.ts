@@ -40,6 +40,12 @@ export interface HeroRuntime {
   groundY: number;
   respawn: number;
   nodeIndex: number;
+  /** Invulnerabilidad activa (esquiva) */
+  iframe: number;
+  /** Tiempo desde el inicio de la esquiva (para parry perfecto) */
+  dodgeTime: number;
+  /** Altura del salto sobre la banda de suelo */
+  air: number;
 }
 
 export interface EnemyRuntime {
@@ -171,7 +177,7 @@ export function makeHero(def: HeroDef, palette: Palette, x: number, y: number): 
     anim: Math.random() * Math.PI * 2,
     flash: 0, x, y, vx: 0, vy: 0, facing: 1,
     attackAnim: 0, hitAnim: 0, alive: true, respawn: 0, nodeIndex: 0,
-    grounded: true, groundY: y,
+    grounded: true, groundY: y, iframe: 0, dodgeTime: -1, air: 0,
   };
   recalcHero(hero);
   return hero;

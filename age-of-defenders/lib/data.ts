@@ -244,7 +244,7 @@ export const HEROES: HeroDef[] = [
     elements: ['fire', 'lightning'],
     burst: { name: 'Póker de la Reina', desc: 'Lanza cinco naipes explosivos en abanico.', kind: 'barrage', power: 350, radius: 190 },
     stats: { hp: 880, atk: 110, range: 320, atkSpeed: 1.75, speed: 170 },
-    palette: S('#ff2e4d', '#241026', '#3a0f1f'),
+    palette: S('#e8394f', '#7b3fa8', '#16101a'),
     tree: tree('Mazo Real', 'Trampa de Corazones', 'Ases y Truenos'),
     skins: [
       { id: 'joker', name: 'Joker Dorado', desc: 'Traje de gala del casino infernal.', palette: S('#ffd166', '#ff2e4d', '#1a0e1c') },
@@ -256,7 +256,7 @@ export const HEROES: HeroDef[] = [
     elements: ['poison', 'fire', 'wind'],
     burst: { name: 'Apocalipsis Verdoso', desc: 'Nube venenosa que quema y dispersa en área.', kind: 'dot', power: 300, radius: 220 },
     stats: { hp: 920, atk: 126, range: 330, atkSpeed: 1.25, speed: 150 },
-    palette: S('#3d3a45', '#101014', '#23202b'),
+    palette: S('#2a2630', '#1a1418', '#1d1420'),
     tree: tree('Toxina Ancestral', 'Piel del Abismo', 'Viento Maldito'),
     skins: [
       { id: 'void', name: 'Vacío Absoluto', desc: 'Forma del grimorio al despertar.', palette: S('#1a1720', '#7dff6a', '#08070c') },

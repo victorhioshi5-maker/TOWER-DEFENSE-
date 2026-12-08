@@ -8,11 +8,13 @@ Construido con **Next.js 16 (App Router) + React 19 + Canvas 2D**, export 100% e
 
 ## Características
 
-- **Acción side-scroller estilo GrandChase Mobile**: el mapa se desplaza en horizontal con cámara que sigue a tu héroe. Avanzas zona por zona limpiando oleadas, con salto y ataque aéreo, combo ×3 con empuje e hit-stop, esquiva/parry perfecto, 2 habilidades y Burst. El Núcleo queda atrás: si los demonios que se te escapan lo alcanzan, lo atacan — avanzar a interceptar es parte de la estrategia. Cada oleada marca una "zona" nueva en el mapa y la última trae al jefe de la fase con barra de salud propia.
+- **Acción side-scroller estilo GrandChase Mobile**: el mapa se desplaza en horizontal con cámara que sigue a tu héroe. Avanzas zona por zona limpiando oleadas que emergen de portales demoníacos, con salto, esquiva y **parry perfecto**, 2 habilidades y Burst. El Núcleo queda atrás: si los demonios que se te escapan lo alcanzan, lo atacan — avanzar a interceptar es parte de la estrategia. La última oleada trae al jefe de la fase con barra de salud propia.
+- **HUD estilo GrandChase**: barra inferior con el retrato de cada compañero, su vida y los números de enfriamiento de habilidades (toca un retrato para cambiar de héroe), temporizador, panel de Damage/DPS, combo y toggles **Auto Skill** y **Auto Move** como el original.
+- **Personajes con arte real**: los héroes usan las ilustraciones de `public/assets/characters/` tanto en la interfaz como **dentro del campo de batalla** (el navegador les recorta el fondo claro al vuelo). No hay código que dibuje rostros: coloca tus propios PNG con el nombre correcto y el juego los usa tal cual.
 - **24 fases de la Ciudad** con corrupción demoníaca progresiva (cielo, grietas, portales, niebla y partículas cambian según fase y oleada). Cada fase tiene nombre, jefe y número de oleadas propio.
 - **5 dificultades**: Fácil (3 héroes), Intermedio (4), Difícil (5), Pandemónium (6–7) y **Desastre (6–7 y todos los enemigos son jefes finales)**.
 - **12 Defensores** con arma, elemento(s), Burst único y árbol de habilidades de 3 ramas × 3 nodos: Alise, Aria, Erian, Elian, Nova, Lucia, Dhan, Yuri, Jauren, Seres, Alucia y Mercireless.
-- **Mejoras entre oleadas**: pausa táctica para elegir 1 de 3 mejoras del héroe activo; los aliados automáticos reciben +6% ATK/HP por oleada.
+- **Mejoras entre oleadas**: pausa táctica para elegir 1 de 3 mejoras del héroe activo; los aliados automáticos reciben +4% por oleada.
 - **Recompensas**: 1–3 estrellas según la vida restante del Núcleo, **1,500–2,400 de oro base** y **2–4 rubíes blancos** por victoria (multiplicados por dificultad), más el **bonus de primera victoria (+10,000 oro y +150 rubíes)**.
 - **Gacha**: 2,000 rubíes por tirada, **+10 pity por tirada, máximo 50** (héroe garantizado al llegar a 50 y el pity se reinicia). Entrega héroes, skins/formas o recursos.
 - **Multi-perfil local**: cada jugador (tú y tus hermanos) tiene su propio oro, rubíes, pity, héroes, skins, escuadrón y progreso, sin pisarse.
@@ -58,26 +60,32 @@ app/
   admin/page.tsx      # Panel Admin
   globals.css         # Estilo UI completa (móvil primero)
 components/
-  game/GameClient.tsx # HUD táctil, overlays, teclado, joystick
+  game/GameClient.tsx # HUD estilo GrandChase, overlays, teclado, joystick
   game/Joystick.tsx   # Joystick virtual de puntero
   ui/TopBar.tsx       # Barra superior de recursos
+  ui/HeroPortrait.tsx # Carga el PNG real de cada héroe (fallback neutro sin dibujo)
 lib/
   data.ts             # 12 héroes, elementos, 24 fases, dificultades, gacha
   save.ts             # Multi-perfil localStorage (adaptador para Supabase)
   game-engine.ts      # Motor Canvas: combate, IA, oleadas, Bursts, recompensas
-  game-render.ts      # Dibujo: ciudad corrupta, núcleo, héroes, demonios, FX
+  game-render.ts      # Dibujo: ciudad con scroll parallax, núcleo, portal, demonios, FX
   game-types.ts       # Tipos de runtime y mejoras
-public/assets/characters/*.png   # 36 retratos (12 héroes + 24 skins)
-tools/generate_portraits.py      # Generador de retratos (Python + Pillow)
+public/assets/characters/*.png   # Arte REAL de los personajes (12 héroes + 24 skins)
 .github/workflows/ci.yml         # CI: typecheck + build estático + artifact
 ```
 
-Los retratos se pueden regenerar con:
+### Arte de los personajes (importante)
 
-```bash
-pip install pillow
-python3 tools/generate_portraits.py
+El código **no dibuja rostros ni personajes**: los componentes y el motor cargan directamente tus imágenes desde `/assets/characters/` con `<img>` (`images.unoptimized` + `output: 'export'`, listo para export estático y Capacitor).
+
+Nombres de archivo esperados:
+
 ```
+public/assets/characters/<heroe>.png           # retrato base, ej. alise.png
+public/assets/characters/<heroe>-<skin>.png    # skin, ej. alise-crimson.png
+```
+
+Recomendación: PNG de 512×512 (o 864×1152, se adapta solo) con fondo liso claro — el navegador lo vuelve transparente automáticamente para el combate. El proyecto incluye ilustraciones base de Mercireless y Alucia y arte de referencia para el resto; **reemplaza cualquier archivo por tu propia ilustración manteniendo el nombre** y aparecerá en menús y en el campo de batalla.
 
 ## Subir el proyecto a tu repositorio de GitHub
 

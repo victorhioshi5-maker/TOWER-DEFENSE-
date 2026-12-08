@@ -20,6 +20,7 @@ import {
 } from '@/lib/save';
 import { useActiveProfile } from '@/lib/use-active-profile';
 import TopBar from '@/components/ui/TopBar';
+import HeroPortrait from '@/components/ui/HeroPortrait';
 
 const DIFF_KEY = 'aod.difficulty';
 
@@ -28,10 +29,6 @@ function readDifficulty(): DifficultyId {
   const stored = window.localStorage.getItem(DIFF_KEY);
   if (stored && DIFFICULTIES.some((d) => d.id === stored)) return stored as DifficultyId;
   return 'normal';
-}
-
-function portraitSrc(heroId: string, skinId: string): string {
-  return `/assets/characters/${heroId}${skinId === 'base' ? '' : `-${skinId}`}.png`;
 }
 
 export default function SquadPage() {
@@ -163,9 +160,9 @@ export default function SquadPage() {
               className={`hero-card ${selected ? 'selected' : ''} ${unlocked ? '' : 'locked'}`}
             >
               <div className="hero-portrait">
-                <img
-                  src={portraitSrc(hero.id, skinId)}
-                  alt={`${hero.name}, ${hero.epithet}`}
+                <HeroPortrait
+                  hero={hero}
+                  skinId={skinId}
                   style={{ background: `radial-gradient(circle at 50% 30%, ${palette.hair}55, #0a0612)` }}
                 />
                 {selected && <div className="hero-check">✓</div>}
@@ -245,9 +242,9 @@ export default function SquadPage() {
             <div className="row" style={{ marginTop: 14, gap: 14 }}>
               <div style={{ flex: '0 0 116px' }}>
                 <div className="hero-portrait" style={{ aspectRatio: '1 / 1.1' }}>
-                  <img
-                    src={portraitSrc(detail.id, detailSkin)}
-                    alt={detail.name}
+                  <HeroPortrait
+                    hero={detail}
+                    skinId={detailSkin}
                     style={{
                       background: `radial-gradient(circle at 50% 30%, ${activePalette(profile, detail).hair}55, #0a0612)`,
                     }}

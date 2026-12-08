@@ -6,12 +6,14 @@ import { useEffect, useState } from 'react';
 import {
   DIFFICULTIES,
   DIFFICULTY_BY_ID,
+  HERO_BY_ID,
   STAGES,
   type DifficultyId,
 } from '@/lib/data';
 import { totalStars } from '@/lib/save';
 import { useActiveProfile } from '@/lib/use-active-profile';
 import TopBar from '@/components/ui/TopBar';
+import HeroPortrait from '@/components/ui/HeroPortrait';
 
 const DIFF_KEY = 'aod.difficulty';
 
@@ -92,9 +94,9 @@ export default function HubPage() {
       <TopBar profile={profile} />
 
       <section className="hero-banner">
-        <img
+        <HeroPortrait
+          hero={HERO_BY_ID.alise}
           className="hero-banner-art"
-          src="/assets/characters/alise.png"
           alt="Alise, Defensora de Drearia"
         />
         <div className="tag" style={{ alignSelf: 'flex-start', position: 'relative' }}>
