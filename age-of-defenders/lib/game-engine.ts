@@ -39,6 +39,7 @@ import {
   VIEW_W,
   WORLD_W,
   floorYAt,
+  handHeight,
   hasFloorAt,
   drawBackground,
   drawBossBar,
@@ -54,6 +55,7 @@ import {
   drawProjectileSprite,
   drawSummon,
   drawWaveBanner,
+  drawZone,
   heroArtKey,
   lerp,
   loadBodyArt,
@@ -132,6 +134,23 @@ interface SpawnOrder {
   name?: string;
 }
 
+/** Zona persistente en el suelo (miasma, muro ígneo, sello, vórtice) */
+interface Zone {
+  x: number;
+  y: number;
+  r: number;
+  /** Daño por segundo */
+  dps: number;
+  time: number;
+  color: string;
+  element: ElementId;
+  /** Ralentización dentro de la zona */
+  slow?: number;
+  /** Fuerza de atracción hacia el centro (vórtice/singularidad) */
+  pull?: number;
+  tick: number;
+}
+
 const DODGE_CD = 1.6;
 const DODGE_IFRAME = 0.42;
 const PERFECT_PARRY_WINDOW = 0.16;
@@ -159,6 +178,7 @@ export class GameEngine {
   private projectiles: Projectile[] = [];
   private particles: Particle[] = [];
   private summons: Summon[] = [];
+  private zones: Zone[] = [];
   private enemySeq = 1;
   private coreHp: number;
   private coreMax: number;
@@ -362,10 +382,10 @@ export class GameEngine {
     const cd = hero.cooldowns;
     if (index === 0 && cd.skill1 <= 0) {
       cd.skill1 = 6 * hero.cdMult;
-      this.skillNova(hero, 1.1);
+      this.heroSkill(hero, 0);
     } else if (index === 1 && cd.skill2 <= 0) {
       cd.skill2 = 12 * hero.cdMult;
-      this.skillVolley(hero);
+      this.heroSkill(hero, 1);
     }
   }
 
@@ -603,8 +623,10 @@ export class GameEngine {
   private damageEnemy(e: EnemyRuntime, raw: number, element: ElementId, allowCrit: boolean): number {
     if (e.dead) return 0;
     const mult = this.elementMult(element, e.element);
+    // el Caballero Herético reduce el daño mientras no esté aturdido
+    const shield = e.defId === 'boss_knight' && e.stun <= 0 ? 0.68 : 1;
     const crit = allowCrit && Math.random() < 0.12;
-    const dmg = Math.max(1, Math.round(raw * mult * (crit ? 1.7 : 1)));
+    const dmg = Math.max(1, Math.round(raw * mult * shield * (crit ? 1.7 : 1)));
     e.hp -= dmg;
     e.hitFlash = 0.12;
     this.damageTotal += dmg;
@@ -651,6 +673,9 @@ export class GameEngine {
   }
 
   // -------------------------------------------------------------- oleadas
+  /** Roster de mini-jefes con IA propia (rota por oleada/fase) */
+  private static readonly MINI_BOSSES = ['boss_brute', 'boss_watcher', 'boss_reaper', 'boss_knight'];
+
   private buildWave(n: number): void {
     const stage = this.opts.stage;
     const diff = this.opts.difficulty;
@@ -664,13 +689,16 @@ export class GameEngine {
       }
       return options[Math.floor(Math.random() * options.length)];
     };
-    const flyY = (x: number) => pickFloor(x) - 110 - Math.random() * 40;
+    const flyY = (x: number) => pickFloor(x) - 130 - Math.random() * 50;
+    const bossTypes = GameEngine.MINI_BOSSES;
 
     if (diff.allBosses) {
       const count = 3 + Math.min(3, n);
       for (let i = 0; i < count; i++) {
         const x = this.portalX + 60 + i * 110;
-        queue.push({ defId: 'boss', x, y: pickFloor(x), delay: 0.4 + i * 0.9 });
+        // en Desastre todos son jefes: rota entre los 5 tipos
+        const defId = i === 0 ? bossTypes[(n - 1) % bossTypes.length] : i % 2 === 0 ? 'boss' : bossTypes[(n + i) % bossTypes.length];
+        queue.push({ defId, x, y: pickFloor(x), delay: 0.4 + i * 0.9 });
       }
     } else {
       let budget = 5 + n * 2.6 + stage.id * 0.32;
@@ -680,6 +708,9 @@ export class GameEngine {
         { id: 'caster', cost: 1.7, weight: n >= 2 ? 5 : 1 },
         { id: 'brute', cost: 2.3, weight: n >= 3 || stage.id > 6 ? 6 : 1 },
       ];
+      // élites: desde la oleada 2, siempre hay al menos uno
+      const elites = n >= 2 ? 1 + (n >= 5 ? 1 : 0) : 0;
+      budget = Math.max(budget - elites * 2, 4);
       while (budget > 0) {
         const total = pool.reduce((s, p) => s + p.weight, 0);
         let roll = Math.random() * total;
@@ -701,10 +732,20 @@ export class GameEngine {
         });
         budget -= chosen.cost;
       }
+      for (let i = 0; i < elites; i++) {
+        const x = this.portalX + 30 + Math.random() * 200;
+        queue.push({ defId: 'elite', x, y: pickFloor(x), delay: 1.4 + Math.random() * 1.6 });
+      }
       const isLast = n >= stage.waves;
-      if (isLast || stage.id % 6 === 0) {
+      if (isLast) {
+        // JEFE FINAL de la fase
         const x = this.portalX + 120;
-        queue.push({ defId: 'boss', x, y: pickFloor(x), delay: 2.2, name: isLast ? stage.boss : undefined });
+        queue.push({ defId: 'boss', x, y: pickFloor(x), delay: 2.2, name: stage.boss });
+      } else if (n % 3 === 0) {
+        // mini-jefe con IA propia cada 3 oleadas (rota entre 4 tipos)
+        const defId = bossTypes[(Math.floor(n / 3) - 1 + stage.id) % bossTypes.length];
+        const x = this.portalX + 120;
+        queue.push({ defId, x, y: pickFloor(x), delay: 2.2 });
       }
     }
     this.spawnQueue = queue.sort((a, b) => a.delay - b.delay);
@@ -742,9 +783,13 @@ export class GameEngine {
       seed: Math.random(),
       vy: 0,
       falling: false,
+      dashT: 0,
+      dashCd: 2.5 + Math.random() * 2,
+      summonCd: 3.5 + Math.random() * 3,
+      teleCd: 3.5 + Math.random() * 2.5,
     };
     this.enemies.push(e);
-    this.burstParticles(order.x, order.y - 24, 8, '#b06bff', 'spark');
+    this.burstParticles(order.x, order.y - 24, def.boss ? 16 : 8, def.boss ? ELEMENTS[def.element].color : '#b06bff', 'spark');
   }
 
   // -------------------------------------------------------------- ataques
@@ -830,39 +875,40 @@ export class GameEngine {
   private attackShooter(hero: HeroRuntime, atk: number, dmgMult: number, target: EnemyRuntime | null): void {
     const aim = this.aimAt(hero, target);
     const mx = hero.x + hero.facing * 24;
+    const my = hero.y - handHeight(hero);
     const id = hero.def.id;
     if (id === 'dhan') {
       // Desert Eagle duales: disparos alternos de fuego, luz y oscuridad
       const cycle: ElementId[] = ['fire', 'light', 'dark'];
       const el = cycle[hero.shotCycle % 3];
       const gunUp = hero.shotCycle % 2 === 0;
-      this.spawnProjectile(hero, mx, hero.y - (gunUp ? 50 : 38), Math.cos(aim) * 620, Math.sin(aim) * 620,
+      this.spawnProjectile(hero, mx, hero.y - (gunUp ? handHeight(hero) + 12 : handHeight(hero) - 12), Math.cos(aim) * 620, Math.sin(aim) * 620,
         atk * dmgMult, el, ELEMENTS[el].color, 1, false, 'bullet');
       hero.shotCycle += 1;
       hero.recoil = 0.16;
       hero.x -= hero.facing * 5;
-      this.particles.push({ x: mx + hero.facing * 8, y: hero.y - (gunUp ? 50 : 38), vx: 0, vy: 0,
+      this.particles.push({ x: mx + hero.facing * 8, y: hero.y - (gunUp ? handHeight(hero) + 12 : handHeight(hero) - 12), vx: 0, vy: 0,
         life: 0.12, maxLife: 0.12, size: 11, color: ELEMENTS[el].color, gravity: 0, kind: 'spark' });
     } else if (id === 'nova') {
       // rayos oscuros de alta velocidad que perforan a los demonios
-      this.spawnProjectile(hero, mx, hero.y - 44, Math.cos(aim) * 920, Math.sin(aim) * 920,
+      this.spawnProjectile(hero, mx, my, Math.cos(aim) * 920, Math.sin(aim) * 920,
         atk * dmgMult * 0.78, 'dark', ELEMENTS.dark.color, 3, false, 'ray');
       hero.recoil = 0.2;
       hero.x -= hero.facing * 7;
-      this.particles.push({ x: mx + hero.facing * 12, y: hero.y - 44, vx: 0, vy: 0,
+      this.particles.push({ x: mx + hero.facing * 12, y: my, vx: 0, vy: 0,
         life: 0.14, maxLife: 0.14, size: 13, color: ELEMENTS.dark.color, gravity: 0, kind: 'spark' });
     } else {
       // Alise: ráfagas de proyectiles de fuego (cada 3º disparo es triple)
       const shots = hero.shotCycle % 3 === 2 ? 3 : 1;
       for (let i = 0; i < shots; i++) {
         const spread = (i - (shots - 1) / 2) * 0.09;
-        this.spawnProjectile(hero, mx, hero.y - 44, Math.cos(aim + spread) * 610, Math.sin(aim + spread) * 610,
+        this.spawnProjectile(hero, mx, my, Math.cos(aim + spread) * 610, Math.sin(aim + spread) * 610,
           atk * dmgMult * (shots > 1 ? 0.6 : 1), 'fire', ELEMENTS.fire.color, 1, false, 'bullet');
       }
       hero.shotCycle += 1;
       hero.recoil = 0.16;
       hero.x -= hero.facing * 6;
-      this.particles.push({ x: mx + hero.facing * 10, y: hero.y - 44, vx: 0, vy: 0,
+      this.particles.push({ x: mx + hero.facing * 10, y: my, vx: 0, vy: 0,
         life: 0.12, maxLife: 0.12, size: 12, color: ELEMENTS.fire.color, gravity: 0, kind: 'spark' });
     }
     if (target) this.onHeroHitLanded(hero, true);
@@ -872,7 +918,7 @@ export class GameEngine {
   private attackThrower(hero: HeroRuntime, atk: number, dmgMult: number, target: EnemyRuntime | null): void {
     const aim = this.aimAt(hero, target, 46);
     const mx = hero.x + hero.facing * 18;
-    const my = hero.y - 46;
+    const my = hero.y - handHeight(hero);
     hero.spin = 0.28;
     if (hero.def.id === 'aria') {
       // abanico de shurikens de hielo que ralentizan
@@ -957,7 +1003,7 @@ export class GameEngine {
   private attackArtillery(hero: HeroRuntime, atk: number, dmgMult: number, target: EnemyRuntime | null): void {
     const el: ElementId = hero.shotCycle % 2 === 0 ? 'earth' : 'fire';
     const aim = this.aimAt(hero, target, 50);
-    const p = this.spawnProjectile(hero, hero.x + hero.facing * 26, hero.y - 50,
+    const p = this.spawnProjectile(hero, hero.x + hero.facing * 26, hero.y - handHeight(hero),
       Math.cos(aim) * 430, Math.min(-140, Math.sin(aim) * 430 - 60),
       atk * dmgMult, el, ELEMENTS[el].color, 0, false, 'grenade');
     p.grav = 660;
@@ -970,7 +1016,7 @@ export class GameEngine {
     this.shake = Math.max(this.shake, 3);
     for (let i = 0; i < 4; i++) {
       this.particles.push({
-        x: hero.x + hero.facing * 26, y: hero.y - 50, vx: -hero.facing * (30 + Math.random() * 50),
+        x: hero.x + hero.facing * 26, y: hero.y - handHeight(hero), vx: -hero.facing * (30 + Math.random() * 50),
         vy: -20 - Math.random() * 40, life: 0.5, maxLife: 0.5, size: 7 + Math.random() * 5,
         color: '#cfd6e8', gravity: -30, kind: 'smoke',
       });
@@ -989,7 +1035,7 @@ export class GameEngine {
     });
     const aim = this.aimAt(hero, target);
     const mx = hero.x + hero.facing * 20;
-    const my = hero.y - 46;
+    const my = hero.y - handHeight(hero);
     if (id === 'lucia') {
       // rayos de plasma perforantes; cada 3º cast invoca un dron aliado
       const p = this.spawnProjectile(hero, mx, my, Math.cos(aim) * 700, Math.sin(aim) * 700,
@@ -1042,102 +1088,445 @@ export class GameEngine {
     }
   }
 
-  private skillNova(hero: HeroRuntime, mult: number): void {
-    const el = hero.def.elements[0];
+  /**
+   * HABILIDADES PROPIAS POR HÉROE (24 en total): cada S1/S2 sale del arma y la
+   * magia de su dueño — nada de plantillas compartidas con otro color.
+   */
+  private heroSkill(h: HeroRuntime, idx: 0 | 1): void {
+    const atk = this.atkOf(h);
+    const el = h.def.elements[0];
     const color = ELEMENTS[el].color;
-    const atk = this.atkOf(hero);
-    this.particles.push({
-      x: hero.x, y: hero.y - 34, vx: 0, vy: 0, life: 0.5, maxLife: 0.5,
-      size: 90 * mult, color, gravity: 0, kind: 'ring',
-    });
-    this.particles.push({
-      x: hero.x, y: hero.y - 34, vx: 0, vy: 0, life: 0.45, maxLife: 0.45,
-      size: 30 * mult, color, gravity: 0, kind: 'arcane', spin: 6,
-    });
-    this.burstParticles(hero.x, hero.y - 34, 16, color, 'spark');
-    const arch = this.archetype(hero);
-    for (const e of this.enemies) {
-      if (e.dead) continue;
-      if (Math.abs(e.x - hero.x) < 150 * mult && Math.abs(e.y - hero.y) < 110) {
-        this.damageEnemy(e, atk * 1.9, el, true);
-        if (arch === 'melee') e.slow = Math.max(e.slow, 1.2);
-        if (hero.def.role === 'vanguard') e.slow = Math.max(e.slow, 1.6);
-        if (hero.def.id === 'mercireless') e.dot = { dps: atk * 0.3, time: 3 };
-        if (hero.def.id === 'erian') {
-          e.stun = Math.max(e.stun, 0.7);
-          this.burstParticles(e.x, e.y - 30, 4, ELEMENTS.lightning.color, 'spark');
+    const id = h.def.id;
+    const hand = handHeight(h);
+    const mx = h.x + h.facing * 22;
+    const target = this.nearestEnemy(h.x, h.y, 1e9);
+    const aim = target
+      ? Math.atan2(target.y - 26 - (h.y - hand), target.x - h.x)
+      : (h.facing === 1 ? 0 : Math.PI);
+    this.pushEvent({ type: 'toast', text: `${h.def.name} · ${h.def.skills[idx].name}` });
+    switch (id) {
+      case 'alise':
+        if (idx === 0) {
+          // Ráfaga del Alba: 6 balas perforantes en abanico cerrado
+          for (let i = 0; i < 6; i++) {
+            const a = aim + (i - 2.5) * 0.045;
+            this.spawnProjectile(h, mx, h.y - hand, Math.cos(a) * 780, Math.sin(a) * 780,
+              atk * 0.52, el, color, 2, false, 'bullet');
+          }
+          h.recoil = 0.2;
+          h.attackAnim = 0.32;
+          this.burstParticles(mx, h.y - hand, 6, color, 'spark');
+        } else {
+          // Lluvia Solar: bombardeo en arco sobre toda la zona delantera
+          h.castT = 0.45;
+          for (let i = 0; i < 10; i++) {
+            const tx = h.x + h.facing * (110 + i * 44 + Math.random() * 50);
+            const p = this.spawnProjectile(h, h.x, h.y - hand - 16, (tx - h.x) / 1.2,
+              -430 - Math.random() * 90, atk * 0.5, el, color, 0, false, 'bullet');
+            p.grav = 640;
+            p.explode = 48;
+            p.life = 2.6;
+          }
         }
-        if (hero.def.id === 'alucia') {
-          // estallido de naipes en área
-          this.explosionAt(e.x, e.y - 24, 40, color);
+        break;
+      case 'aria':
+        if (idx === 0) {
+          // Danza Silente: triple embestida cortando por el camino
+          for (let step = 0; step < 3; step++) {
+            h.x = Math.max(CORE_X + 34, Math.min(WORLD_W - 40, h.x + h.facing * 115));
+            this.pushGhost(h);
+            for (const e of this.enemies) {
+              if (e.dead) continue;
+              if (Math.abs(e.x - h.x) < 95 && Math.abs(e.y - h.y) < 72) {
+                this.damageEnemy(e, atk * 0.72, el, true);
+                e.slow = Math.max(e.slow, 1.6);
+                this.particles.push({
+                  x: e.x, y: e.y - 30, vx: 0, vy: 0, life: 0.22, maxLife: 0.22, size: 26,
+                  color, gravity: 0, kind: 'slash', angle: step * 1.1,
+                });
+              }
+            }
+          }
+          h.flash = 0.5;
+          h.attackAnim = 0.32;
+        } else {
+          // Prisión Glacial: congela en área + estalactitas
+          h.castT = 0.5;
+          const cx = target ? target.x : h.x + h.facing * 150;
+          this.particles.push({
+            x: cx, y: (target ? target.y : h.y) - 20, vx: 0, vy: 0, life: 0.6, maxLife: 0.6,
+            size: 110, color, gravity: 0, kind: 'ring',
+          });
+          for (let i = 0; i < 8; i++) {
+            this.particles.push({
+              x: cx + (Math.random() - 0.5) * 150, y: (target ? target.y : h.y) - 60,
+              vx: 0, vy: 90, life: 0.4, maxLife: 0.4, size: 5 + Math.random() * 5,
+              color, gravity: 300, kind: 'spark',
+            });
+          }
+          for (const e of this.enemies) {
+            if (e.dead) continue;
+            if (Math.abs(e.x - cx) < 130 && Math.abs(e.y - h.y) < 110) {
+              e.stun = Math.max(e.stun, 2.4);
+              this.damageEnemy(e, atk * 0.9, el, true);
+            }
+          }
+          this.shake = Math.max(this.shake, 4);
         }
+        break;
+      case 'erian':
+        if (idx === 0) {
+          // Cometa de Voltaje: embestida eléctrica al enemigo cercano
+          const t0 = this.nearestEnemy(h.x, h.y, 300);
+          h.flash = 0.5;
+          if (t0) {
+            h.x = Math.max(CORE_X + 34, t0.x - h.facing * 34);
+            this.damageEnemy(t0, atk * 1.5, el, true);
+            t0.stun = Math.max(t0.stun, 0.9);
+            for (const e of this.enemies) {
+              if (e.dead || e === t0) continue;
+              if (Math.abs(e.x - t0.x) < 110 && Math.abs(e.y - t0.y) < 70) {
+                this.damageEnemy(e, atk * 0.6, el, true);
+                e.stun = Math.max(e.stun, 0.5);
+              }
+            }
+          } else {
+            h.x = Math.max(CORE_X + 34, Math.min(WORLD_W - 40, h.x + h.facing * 210));
+          }
+          this.pushGhost(h);
+          this.burstParticles(h.x, h.y - 40, 12, color, 'spark');
+          h.attackAnim = 0.32;
+        } else {
+          // Torbellino de Acero: ondas de choque en 360°
+          h.spin = 0.45;
+          for (const a of [-1.1, -0.55, 0, 0.55, 1.1]) {
+            const p = this.spawnProjectile(h, h.x, h.y - hand,
+              Math.cos(aim + a) * 440, Math.sin(aim + a) * 440,
+              atk * 0.62, el, color, 2, false, 'wave');
+            void p;
+          }
+          this.particles.push({
+            x: h.x, y: h.y - 34, vx: 0, vy: 0, life: 0.4, maxLife: 0.4,
+            size: 74, color, gravity: 0, kind: 'ring',
+          });
+          for (const e of this.enemies) {
+            if (e.dead) continue;
+            if (Math.hypot(e.x - h.x, e.y - h.y) < 120) e.stun = Math.max(e.stun, 0.45);
+          }
+        }
+        break;
+      case 'elian':
+        if (idx === 0) {
+          // Cruz Radiante: dos cruces de luz que cruzan el mapa
+          h.attackAnim = 0.34;
+          for (const tilt of [-0.16, 0.16]) {
+            const p = this.spawnProjectile(h, mx, h.y - hand,
+              Math.cos(aim + tilt) * 540, Math.sin(aim + tilt) * 540,
+              atk * 0.95, el, color, 6, false, 'wave');
+            void p;
+          }
+          this.burstParticles(mx, h.y - hand, 8, color, 'spark');
+        } else {
+          // Columnas del Juicio: pilares de luz caen sobre los demonios
+          h.castT = 0.5;
+          const picks = this.enemies.filter((e) => !e.dead && Math.abs(e.x - h.x) < 520).slice(0, 5);
+          const spots = picks.length > 0
+            ? picks.map((e) => ({ x: e.x, y: e.y }))
+            : [{ x: h.x + h.facing * 160, y: h.y }];
+          for (const s of spots) {
+            this.particles.push({
+              x: s.x, y: s.y - 110, vx: 0, vy: 460, life: 0.28, maxLife: 0.28, size: 34,
+              color: ELEMENTS.light.color, gravity: 0, kind: 'slash', angle: Math.PI / 2,
+            });
+            this.explosionAt(s.x, s.y - 24, 52, ELEMENTS.light.color);
+            for (const e of this.enemies) {
+              if (e.dead) continue;
+              if (Math.abs(e.x - s.x) < 62 && Math.abs(e.y - s.y) < 90) {
+                this.damageEnemy(e, atk * 1.1, 'light', true);
+              }
+            }
+          }
+          this.shake = Math.max(this.shake, 5);
+        }
+        break;
+      case 'nova':
+        if (idx === 0) {
+          // Railgun del Vacío: rayo cargado que atraviesa la línea entera
+          h.attackAnim = 0.36;
+          h.recoil = 0.3;
+          h.x -= h.facing * 14;
+          this.shake = Math.max(this.shake, 4);
+          const p = this.spawnProjectile(h, mx, h.y - hand,
+            Math.cos(aim) * 1350, Math.sin(aim) * 1350,
+            atk * 2.3, el, color, 12, false, 'ray');
+          void p;
+          this.burstParticles(mx, h.y - hand, 10, color, 'spark');
+        } else {
+          // Singularidad: agujero negro que atrae y desgarra
+          h.castT = 0.55;
+          const sx = target ? target.x : h.x + h.facing * 200;
+          const sy = target ? target.y - 20 : h.y - 40;
+          this.zones.push({
+            x: sx, y: sy, r: 90, dps: atk * 1.15, time: 2.4, color, element: 'dark',
+            pull: 200, tick: 0.2,
+          });
+          this.particles.push({
+            x: sx, y: sy, vx: 0, vy: 0, life: 0.7, maxLife: 0.7, size: 120, color,
+            gravity: 0, kind: 'ring',
+          });
+          this.shake = Math.max(this.shake, 5);
+        }
+        break;
+      case 'lucia':
+        if (idx === 0) {
+          // Legión Menor: 3 centinelas de plasma
+          h.castT = 0.55;
+          for (let i = 0; i < 3; i++) {
+            this.summons.push({
+              x: h.x + (i - 1) * 44, y: h.y - 66 - (i % 2) * 18, life: 9, maxLife: 9,
+              damage: atk * 0.5, attackCd: 0.55, color, element: 'summon',
+              owner: h.def.id,
+            });
+          }
+          this.burstParticles(h.x, h.y - 60, 14, color, 'spark');
+        } else {
+          // Coro Estelar: 4 estrellas teledirigidas
+          h.castT = 0.5;
+          for (let i = 0; i < 4; i++) {
+            const a = aim + (i - 1.5) * 0.3;
+            const p = this.spawnProjectile(h, h.x + (i - 1.5) * 20, h.y - hand - 26,
+              Math.cos(a) * 420, Math.sin(a) * 420 - 60,
+              atk * 0.72, 'summon', color, 1, false, 'orb');
+            p.home = 3.4;
+            p.life = 3;
+            p.spinR = 12;
+          }
+        }
+        break;
+      case 'dhan':
+        if (idx === 0) {
+          // Ronda Tridente: fuego quema, luz perfora, oscuridad ralentiza
+          const rounds: Array<{ el: ElementId; pierce: number; extra: (p: Projectile) => void }> = [
+            { el: 'fire', pierce: 0, extra: (p) => { p.dotHit = atk * 0.3; } },
+            { el: 'light', pierce: 3, extra: () => undefined },
+            { el: 'dark', pierce: 0, extra: (p) => { p.slowHit = 2; } },
+          ];
+          rounds.forEach((r, i) => {
+            const a = aim + (i - 1) * 0.07;
+            const p = this.spawnProjectile(h, mx, h.y - hand,
+              Math.cos(a) * 820, Math.sin(a) * 820,
+              atk * 0.85, r.el, ELEMENTS[r.el].color, r.pierce, false, 'bullet');
+            r.extra(p);
+          });
+          h.recoil = 0.26;
+          h.x -= h.facing * 8;
+          this.burstParticles(mx, h.y - hand, 8, color, 'spark');
+        } else {
+          // Paso del Verdugo: teletransporte al enemigo más lejano + descarga
+          let far: EnemyRuntime | null = null;
+          let farD = 180;
+          for (const e of this.enemies) {
+            if (e.dead) continue;
+            const d = Math.hypot(e.x - h.x, (e.y - h.y) * 1.4);
+            if (d > farD) { farD = d; far = e; }
+          }
+          this.pushGhost(h);
+          if (far) {
+            h.x = Math.max(CORE_X + 34, far.x + (h.x < far.x ? -44 : 44));
+            h.y = far.y;
+            h.grounded = far.y >= GROUND_Y - 1 || h.grounded;
+          }
+          h.flash = 0.6;
+          h.iframe = Math.max(h.iframe, 0.35);
+          for (let i = 0; i < 5; i++) {
+            const a = aim + (i - 2) * 0.05;
+            this.spawnProjectile(h, h.x + h.facing * 20, h.y - hand,
+              Math.cos(a) * 760, Math.sin(a) * 760, atk * 0.6, el, color, 1, false, 'bullet');
+          }
+          h.recoil = 0.22;
+          this.pushGhost(h);
+        }
+        break;
+      case 'yuri':
+        if (idx === 0) {
+          // Bombardeo Total: 6 granadas cubren todo el campo
+          h.castT = 0.5;
+          for (let i = 0; i < 6; i++) {
+            const tx = h.x + h.facing * (90 + i * 150 + Math.random() * 80);
+            const p = this.spawnProjectile(h, h.x, h.y - hand,
+              (tx - h.x) / 1.15, -460 - Math.random() * 90,
+              atk * 0.72, i % 2 ? 'fire' : 'earth', ELEMENTS[i % 2 ? 'fire' : 'earth'].color,
+              0, false, 'grenade');
+            p.grav = 660;
+            p.explode = 92;
+            p.life = 3;
+          }
+          this.shake = Math.max(this.shake, 4);
+        } else {
+          // Muro Ígneo: línea de explosiones que arde y empuja
+          h.attackAnim = 0.36;
+          h.recoil = 0.3;
+          for (let i = 0; i < 4; i++) {
+            const wx = h.x + h.facing * (70 + i * 90);
+            this.explosionAt(wx, h.y - 18, 74, ELEMENTS.fire.color);
+            this.zones.push({
+              x: wx, y: h.y - 12, r: 60, dps: atk * 0.42, time: 2.6,
+              color: ELEMENTS.fire.color, element: 'fire', tick: 0.22,
+            });
+            for (const e of this.enemies) {
+              if (e.dead) continue;
+              if (Math.abs(e.x - wx) < 70 && Math.abs(e.y - h.y) < 90) {
+                this.damageEnemy(e, atk * 0.65, 'fire', true);
+                e.x += Math.sign(e.x - h.x || h.facing) * 26;
+              }
+            }
+          }
+          this.shake = Math.max(this.shake, 7);
+        }
+        break;
+      case 'jauren':
+        if (idx === 0) {
+          // Espíritus Devoradores: 3 orbes hambrientos con guía
+          h.castT = 0.55;
+          for (let i = 0; i < 3; i++) {
+            const a = aim + (i - 1) * 0.4;
+            const p = this.spawnProjectile(h, mx, h.y - hand,
+              Math.cos(a) * 380, Math.sin(a) * 380,
+              atk * 0.85, 'dark', ELEMENTS.dark.color, 1, false, 'orb');
+            p.home = 2.6;
+            p.life = 3.2;
+            p.dotHit = atk * 0.2;
+          }
+          this.burstParticles(mx, h.y - hand, 8, ELEMENTS.dark.color, 'spark');
+        } else {
+          // Sello de Tinta: maldición de veneno y lentitud
+          h.castT = 0.55;
+          const cx = target ? target.x : h.x + h.facing * 170;
+          this.zones.push({
+            x: cx, y: (target ? target.y : h.y) - 14, r: 120, dps: atk * 0.5,
+            time: 4, color: ELEMENTS.poison.color, element: 'poison', slow: 1.5, tick: 0.25,
+          });
+          this.particles.push({
+            x: cx, y: (target ? target.y : h.y) - 16, vx: 0, vy: 0, life: 0.6, maxLife: 0.6,
+            size: 120, color: ELEMENTS.poison.color, gravity: 0, kind: 'arcane', spin: 4,
+          });
+        }
+        break;
+      case 'seres':
+        if (idx === 0) {
+          // Ciclón del Eclipse: giro de lanza 360° triple
+          h.spin = 0.5;
+          h.attackAnim = 0.36;
+          for (let pass = 0; pass < 3; pass++) {
+            this.particles.push({
+              x: h.x, y: h.y - 44, vx: 0, vy: 0, life: 0.26, maxLife: 0.26,
+              size: 64 - pass * 8, color: pass % 2 ? ELEMENTS.light.color : ELEMENTS.dark.color,
+              gravity: 0, kind: 'slash', angle: pass * 2.1, spin: 9,
+            });
+            for (const e of this.enemies) {
+              if (e.dead) continue;
+              if (Math.hypot(e.x - h.x, (e.y - h.y) * 1.2) < 135 && Math.abs(e.y - h.y) < 84) {
+                this.damageEnemy(e, atk * 0.58, pass % 2 ? 'light' : 'dark', true);
+              }
+            }
+          }
+          this.pushGhost(h);
+          this.shake = Math.max(this.shake, 4);
+        } else {
+          // Embestida Eterna: carga larga que atraviesa y empuja
+          const x0 = h.x;
+          h.x = Math.max(CORE_X + 34, Math.min(WORLD_W - 40, h.x + h.facing * 300));
+          h.attackAnim = 0.36;
+          h.flash = 0.4;
+          for (let k = 0; k < 4; k++) this.pushGhost(h);
+          for (const e of this.enemies) {
+            if (e.dead) continue;
+            const inPath = (e.x - x0) * h.facing >= -10 && (e.x - h.x) * h.facing <= 10;
+            if (inPath && Math.abs(e.y - h.y) < 76) {
+              this.damageEnemy(e, atk * 1.45, el, true);
+              e.x = Math.max(CORE_X + 10, Math.min(WORLD_W - 20, e.x + h.facing * 100));
+              e.stun = Math.max(e.stun, 0.6);
+            }
+          }
+          for (let k = 0; k < 5; k++) {
+            this.particles.push({
+              x: x0 + (h.x - x0) * (k / 4), y: h.y - 20 - k * 8, vx: 0, vy: 0,
+              life: 0.3, maxLife: 0.3, size: 26, color, gravity: 0, kind: 'slash',
+              angle: h.facing === 1 ? 0 : Math.PI,
+            });
+          }
+          this.shake = Math.max(this.shake, 5);
+        }
+        break;
+      case 'alucia':
+        if (idx === 0) {
+          // Truco Real: abanico de 5 naipes con efecto al azar
+          h.spin = 0.3;
+          for (let i = 0; i < 5; i++) {
+            const a = aim + (i - 2) * 0.16;
+            const cel: ElementId = Math.random() < 0.5 ? 'fire' : 'lightning';
+            const p = this.spawnProjectile(h, mx, h.y - hand,
+              Math.cos(a) * 500, Math.sin(a) * 500,
+              atk * 0.66, cel, ELEMENTS[cel].color, 0, false, 'card');
+            p.grav = 210;
+            p.explode = 56;
+            p.bounce = 1;
+            p.spinR = 17;
+          }
+          this.burstParticles(mx, h.y - hand, 6, color, 'spark');
+        } else {
+          // Juego Sucio: naipes que rebotan por todo el mapa
+          h.castT = 0.4;
+          for (let i = 0; i < 6; i++) {
+            const a = -0.5 - Math.random() * 0.5;
+            const dir = i % 2 === 0 ? 1 : -1;
+            const p = this.spawnProjectile(h, h.x, h.y - hand,
+              dir * (300 + Math.random() * 160), Math.sin(a) * 430,
+              atk * 0.6, i % 2 ? 'lightning' : 'fire',
+              ELEMENTS[i % 2 ? 'lightning' : 'fire'].color, 0, false, 'card');
+            p.grav = 320;
+            p.bounce = 3;
+            p.explode = 52;
+            p.spinR = 20;
+            p.life = 3.4;
+          }
+        }
+        break;
+      default: {
+        // MERCIRELESS
+        if (idx === 0) {
+          // Miasma: charcos venenosos persistentes
+          h.castT = 0.55;
+          for (let i = 0; i < 3; i++) {
+            const zx = h.x + h.facing * (90 + i * 95 + Math.random() * 30);
+            this.zones.push({
+              x: zx, y: h.y - 10, r: 66, dps: atk * 0.4, time: 4.5,
+              color: ELEMENTS.poison.color, element: 'poison', slow: 0.9, tick: 0.25,
+            });
+            this.particles.push({
+              x: zx, y: h.y - 12, vx: 0, vy: -18, life: 0.7, maxLife: 0.7, size: 60,
+              color: ELEMENTS.poison.color, gravity: 0, kind: 'arcane', spin: 3,
+            });
+          }
+        } else {
+          // Vórtice Abisal: torbellino que atrae y desgarra
+          h.castT = 0.55;
+          const vx0 = target ? target.x : h.x + h.facing * 190;
+          const vy0 = target ? target.y - 22 : h.y - 40;
+          this.zones.push({
+            x: vx0, y: vy0, r: 84, dps: atk * 0.6, time: 2.6,
+            color: ELEMENTS.wind.color, element: 'wind', pull: 240, tick: 0.2,
+          });
+          this.particles.push({
+            x: vx0, y: vy0, vx: 0, vy: 0, life: 0.7, maxLife: 0.7, size: 130,
+            color: ELEMENTS.wind.color, gravity: 0, kind: 'arcane', spin: -7,
+          });
+          this.shake = Math.max(this.shake, 4);
+        }
+        break;
       }
     }
-    // sabor propio por héroe
-    if (hero.def.id === 'lucia') {
-      this.summons.push({
-        x: hero.x + 30, y: hero.y - 58, life: 6, maxLife: 6,
-        damage: atk * 0.55, attackCd: 0.6, color: ELEMENTS.summon.color,
-        element: 'summon', owner: hero.def.id,
-      });
-    } else if (hero.def.id === 'jauren') {
-      for (let i = 0; i < 2; i++) {
-        const p = this.spawnProjectile(hero, hero.x, hero.y - 44,
-          (i === 0 ? 1 : -1) * 340, -160, atk * 0.7, 'dark', ELEMENTS.dark.color, 1, false, 'orb');
-        void p;
-      }
-    } else if (hero.def.id === 'yuri') {
-      // mortero táctico: 3 granadas parabólicas al frente
-      for (let i = 0; i < 3; i++) {
-        const dist = 140 + i * 90;
-        const tx = Math.max(CORE_X + 60, Math.min(WORLD_W - 30, hero.x + hero.facing * dist));
-        const p = this.spawnProjectile(hero, hero.x, hero.y - 52,
-          (tx - hero.x) / 1.1, -380, atk * 0.8, hero.def.elements[i % 2],
-          ELEMENTS[hero.def.elements[i % 2]].color, 0, false, 'grenade');
-        p.grav = 660;
-        p.explode = 84;
-      }
-    } else if (arch === 'shooter') {
-      // ráfaga frontal acelerada
-      for (let i = 0; i < 4; i++) {
-        const aim = this.aimAt(hero, this.nearestEnemy(hero.x, hero.y, 1e9)) + (i - 1.5) * 0.12;
-        this.spawnProjectile(hero, hero.x + hero.facing * 22, hero.y - 44,
-          Math.cos(aim) * 700, Math.sin(aim) * 700, atk * 0.55, el, color, 1, false,
-          hero.def.id === 'nova' ? 'ray' : 'bullet');
-      }
-    }
-    this.shake = Math.max(this.shake, 5);
-  }
-
-  private skillVolley(hero: HeroRuntime): void {
-    const el = hero.def.elements[0];
-    const color = ELEMENTS[el].color;
-    const atk = this.atkOf(hero);
-    const arch = this.archetype(hero);
-    const n = arch === 'artillery' ? 7 : arch === 'thrower' ? 6 : 5;
-    const kind: Projectile['kind'] =
-      hero.def.id === 'aria' ? 'shuriken'
-      : hero.def.id === 'alucia' ? 'card'
-      : arch === 'artillery' ? 'grenade'
-      : hero.def.id === 'nova' ? 'ray'
-      : hero.def.id === 'jauren' || hero.def.id === 'mercireless' || hero.def.id === 'lucia' ? 'orb'
-      : 'bullet';
-    for (let i = 0; i < n; i++) {
-      const spread = (i - (n - 1) / 2) * 0.14;
-      const target = this.nearestEnemy(hero.x, hero.y, 1e9);
-      const aim = target
-        ? Math.atan2(target.y - 26 - (hero.y - 44), target.x - hero.x) + spread
-        : (hero.facing === 1 ? 0 : Math.PI) + spread;
-      const p = this.spawnProjectile(hero, hero.x + hero.facing * 20, hero.y - 44,
-        Math.cos(aim) * 480, Math.sin(aim) * 480, atk * 0.9, el, color, 1, false, kind);
-      if (kind === 'shuriken') { p.slowHit = 1.4; p.spinR = 14; }
-      if (kind === 'card') { p.grav = 240; p.bounce = 1; p.explode = 58; p.spinR = 17; }
-      if (kind === 'grenade') { p.grav = 620; p.explode = 76; }
-      if (kind === 'orb' && hero.def.id === 'mercireless') p.dotHit = atk * 0.22;
-      if (kind === 'orb' && hero.def.id === 'lucia') p.element = 'summon';
-    }
-    if (arch === 'thrower') hero.spin = 0.28;
-    if (arch === 'caster') hero.castT = 0.55;
+    if (target && id !== 'aria' && id !== 'seres') this.onHeroHitLanded(h, true);
   }
 
   // -------------------------------------------------------------- update
@@ -1212,8 +1601,48 @@ export class GameEngine {
     this.updateEnemies(dt);
     this.updateProjectiles(dt);
     this.updateSummons(dt);
+    this.updateZones(dt);
     this.updateParticles(dt);
     this.shake = Math.max(0, this.shake - dt * 26);
+  }
+
+  /** Zonas persistentes: miasma, muro ígneo, sello de tinta, singularidad, vórtice */
+  private updateZones(dt: number): void {
+    for (const z of this.zones) {
+      z.time -= dt;
+      z.tick -= dt;
+      if (z.tick <= 0) {
+        z.tick = 0.25;
+        for (const e of this.enemies) {
+          if (e.dead) continue;
+          if (Math.hypot(e.x - z.x, e.y - 20 - z.y) < z.r + e.size * 0.6) {
+            if (z.dps > 0) this.damageEnemy(e, z.dps * 0.25, z.element, false);
+            if (z.slow) e.slow = Math.max(e.slow, z.slow);
+          }
+        }
+        // partícula ambiental de la zona
+        this.particles.push({
+          x: z.x + (Math.random() - 0.5) * z.r * 1.6, y: z.y - Math.random() * 26,
+          vx: (Math.random() - 0.5) * 20, vy: -22 - Math.random() * 26,
+          life: 0.5, maxLife: 0.5, size: 3 + Math.random() * 4,
+          color: z.color, gravity: -30, kind: z.pull ? 'arcane' : 'smoke',
+          spin: z.pull ? 6 : undefined,
+        });
+      }
+      if (z.pull) {
+        for (const e of this.enemies) {
+          if (e.dead) continue;
+          const dx = z.x - e.x;
+          const dy = z.y - (e.y - 20);
+          const d = Math.max(12, Math.hypot(dx, dy));
+          if (d < z.r * 2.4) {
+            e.x += (dx / d) * z.pull * dt;
+            e.y = Math.max(TOP_Y, Math.min(GROUND_Y, e.y + (dy / d) * z.pull * dt * 0.4));
+          }
+        }
+      }
+    }
+    this.zones = this.zones.filter((z) => z.time > 0);
   }
 
   private rollUpgrades(): UpgradeChoice[] {
@@ -1583,8 +2012,75 @@ export class GameEngine {
         const dy = target.y - e.y;
         const dist = Math.hypot(dx, dy * 1.2);
         e.facing = dx >= 0 ? 1 : -1;
-        const atkRange = e.range + (e.defId === 'boss' ? 10 : 0);
-        if (dist > atkRange * 0.9) {
+        const atkRange = e.range + (e.boss ? 10 : 0);
+
+        // ---------- IA PROPIA POR JEFE: cada uno pelea distinto ----------
+        if (e.defId === 'boss_brute') {
+          // Coloso Rampante: embestida cargada + impactón sísmico
+          e.dashCd -= dt;
+          if (e.dashT > 0) {
+            e.dashT -= dt;
+            e.x += Math.sign(dx) * Math.min(sp * 3.4 * dt, Math.abs(dx) + 400 * dt);
+            if (Math.random() < 0.5) {
+              this.particles.push({
+                x: e.x - Math.sign(dx) * 16, y: e.y - 6, vx: -Math.sign(dx) * 40,
+                vy: -30 - Math.random() * 30, life: 0.4, maxLife: 0.4,
+                size: 5 + Math.random() * 5, color: 'rgba(190,190,210,0.7)',
+                gravity: 140, kind: 'smoke',
+              });
+            }
+            if (e.dashT <= 0) {
+              this.explosionAt(e.x, e.y - 22, 92, ELEMENTS[e.element].color);
+              this.shake = Math.max(this.shake, 11);
+              for (const h of this.heroes) {
+                if (h.alive && Math.abs(h.x - e.x) < 115 && Math.abs(h.y - e.y) < 95) {
+                  this.damageHero(h, e.atk * 1.25);
+                }
+              }
+            }
+          } else if (e.dashCd <= 0 && dist > 150 && dist < 560) {
+            e.dashT = 0.85;
+            e.dashCd = 5.5;
+            e.attackAnim = 0.3;
+            this.particles.push({
+              x: e.x, y: e.y - 40, vx: 0, vy: 0, life: 0.45, maxLife: 0.45,
+              size: 60, color: ELEMENTS[e.element].color, gravity: 0, kind: 'ring',
+            });
+          }
+        } else if (e.defId === 'boss_reaper') {
+          // Segador de Almas: se teletransporta a la espalda del objetivo
+          e.teleCd -= dt;
+          if (e.teleCd <= 0) {
+            e.teleCd = 6;
+            this.burstParticles(e.x, e.y - 30, 10, ELEMENTS.dark.color, 'spark');
+            e.x = Math.max(CORE_X + 40, Math.min(WORLD_W - 30,
+              target.x + (Math.random() < 0.5 ? -48 : 48)));
+            e.y = target.y;
+            e.falling = false;
+            e.attackCd = 0.55;
+            this.burstParticles(e.x, e.y - 30, 10, ELEMENTS.dark.color, 'spark');
+          }
+        } else if (e.defId === 'boss_watcher' || e.defId === 'boss_knight') {
+          // Vigía / Caballero: invocan refuerzos cada pocos segundos
+          e.summonCd -= dt;
+          if (e.summonCd <= 0) {
+            e.summonCd = 7;
+            e.attackAnim = 0.3;
+            const minionId = e.defId === 'boss_knight' ? 'stalker' : 'imp';
+            const cnt = e.defId === 'boss_knight' ? 2 : 3;
+            for (let k = 0; k < cnt; k++) {
+              this.spawnQueue.push({
+                defId: minionId,
+                x: e.x + (k - 1) * 46,
+                y: e.y,
+                delay: k * 0.18,
+              });
+            }
+            this.burstParticles(e.x, e.y - 44, 12, ELEMENTS[e.element].color, 'spark');
+          }
+        }
+
+        if (e.dashT <= 0 && dist > atkRange * 0.9) {
           const step = Math.sign(dx) * Math.min(sp * dt, Math.abs(dx));
           const nextX = e.x + step;
           if (!e.flying && !e.falling && !hasFloorAt(nextX, e.y)) {
@@ -1596,11 +2092,16 @@ export class GameEngine {
           }
         } else if (e.attackCd <= 0) {
           e.attackAnim = 0.3;
-          e.attackCd = e.defId === 'boss' ? 2 : 1.5;
-          if (e.defId === 'caster') {
+          e.attackCd = e.boss ? 2 : 1.5;
+          if (e.defId === 'caster' || e.defId === 'boss_watcher') {
+            // proyectil mágico (el Vigía dispara abanico triple)
             const aim = Math.atan2(target.y - 34 - e.y + 24, target.x - e.x);
-            this.spawnProjectile(null, e.x, e.y - 26, Math.cos(aim) * 320, Math.sin(aim) * 320,
-              e.atk, e.element, ELEMENTS[e.element].color, 0, true);
+            const shots = e.defId === 'boss_watcher' ? 3 : 1;
+            for (let k = 0; k < shots; k++) {
+              const a = aim + (k - (shots - 1) / 2) * 0.18;
+              this.spawnProjectile(null, e.x, e.y - 26, Math.cos(a) * 340, Math.sin(a) * 340,
+                e.atk, e.element, ELEMENTS[e.element].color, 0, true);
+            }
           } else if (target.dodgeTime >= 0 && target.dodgeTime < PERFECT_PARRY_WINDOW) {
             // Parry perfecto: aturde al demonio y recarga el Burst
             e.stun = 2.2;
@@ -1640,6 +2141,21 @@ export class GameEngine {
       p.trail.push({ x: p.x, y: p.y });
       if (p.trail.length > 6) p.trail.shift();
       if (p.grav) p.vy += p.grav * dt;
+      // teledirigido: gira hacia el enemigo más cercano (estrellas/orbes)
+      if (p.home) {
+        const tgt = this.nearestEnemy(p.x, p.y, 520);
+        if (tgt) {
+          const want = Math.atan2(tgt.y - 26 - p.y, tgt.x - p.x);
+          const cur = Math.atan2(p.vy, p.vx);
+          let d = want - cur;
+          while (d > Math.PI) d -= Math.PI * 2;
+          while (d < -Math.PI) d += Math.PI * 2;
+          const na = cur + Math.max(-p.home * dt, Math.min(p.home * dt, d));
+          const spd = Math.hypot(p.vx, p.vy);
+          p.vx = Math.cos(na) * spd;
+          p.vy = Math.sin(na) * spd;
+        }
+      }
       p.x += p.vx * dt;
       p.y += p.vy * dt;
       // rebote contra el suelo (naipes de Alucia)
@@ -1656,6 +2172,7 @@ export class GameEngine {
             this.damageEnemy(e, p.damage, p.element, true);
             if (p.slowHit) e.slow = Math.max(e.slow, p.slowHit);
             if (p.dotHit) e.dot = { dps: p.dotHit, time: 3 };
+            if (p.pushHit) e.x = Math.max(CORE_X - 10, Math.min(WORLD_W - 20, e.x + Math.sign(p.vx) * p.pushHit));
             p.pierce -= 1;
             this.burstParticles(p.x, p.y, 4, p.color, 'spark');
             if (p.explode) {
@@ -1759,6 +2276,9 @@ export class GameEngine {
     drawCore(ctx, this.coreHp / this.coreMax, t, this.opts.invincible);
     drawPlatforms(ctx, this.opts.stage, t);
 
+    // zonas persistentes (miasma, fuego, vórtices) bajo los personajes
+    for (const z of this.zones) drawZone(ctx, z, t);
+
     // profundidad: orden por Y
     const drawables: Array<{ y: number; draw: () => void }> = [];
     // imágenes fantasma de la esquiva (detrás de todo)
@@ -1786,7 +2306,10 @@ export class GameEngine {
     }
     for (const e of this.enemies) {
       if (e.dead) continue;
-      const eArt = this.enemyArts.get(e.defId) ?? null;
+      // arte por tipo; los mini-jefes heredan el arte del jefe y el élite el del bruto
+      const eArt = this.enemyArts.get(e.defId)
+        ?? (e.defId === 'elite' ? this.enemyArts.get('brute') ?? null : null)
+        ?? (e.boss ? this.enemyArts.get('boss') ?? null : null);
       drawables.push({ y: e.y, draw: () => drawEnemySprite(ctx, e, t, eArt) });
     }
     for (const s of this.summons) {

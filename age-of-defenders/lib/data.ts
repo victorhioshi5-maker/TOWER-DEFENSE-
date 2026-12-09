@@ -82,6 +82,11 @@ export interface SkinDef {
   palette: { hair: string; eye: string; outfit: string; skin: string };
 }
 
+export interface SkillInfo {
+  name: string;
+  desc: string;
+}
+
 export interface HeroDef {
   id: string;
   name: string;
@@ -90,6 +95,8 @@ export interface HeroDef {
   weapon: string;
   elements: ElementId[];
   burst: BurstDef;
+  /** S1 y S2: cada héroe tiene habilidades PROPIAS según su arma/magia */
+  skills: [SkillInfo, SkillInfo];
   stats: StatBlock;
   palette: { hair: string; eye: string; outfit: string; skin: string };
   tree: SkillBranchDef[];
@@ -124,6 +131,10 @@ export const HEROES: HeroDef[] = [
   {
     id: 'alise', name: 'Alise', epithet: 'La Pistola del Alba', role: 'ranger', weapon: 'Pistolas de energía',
     elements: ['fire'],
+    skills: [
+      { name: 'Ráfaga del Alba', desc: 'Seis balas solares perforantes en ráfaga.' },
+      { name: 'Lluvia Solar', desc: 'Bombardeo de balas en arco sobre toda la zona.' },
+    ],
     burst: { name: 'Juicio Solar', title: 'HELLFIRE CASCADE', desc: 'Descarga una lluvia de balas solares en un área.', kind: 'barrage', power: 420, radius: 150 },
     stats: { hp: 900, atk: 104, range: 330, atkSpeed: 1.9, speed: 165 },
     palette: S('#f4f1ff', '#bfe8ff', '#3b2a4d'),
@@ -136,6 +147,10 @@ export const HEROES: HeroDef[] = [
   {
     id: 'aria', name: 'Aria', epithet: 'La Hoja Silente', role: 'ranger', weapon: 'Shurikens',
     elements: ['ice'],
+    skills: [
+      { name: 'Danza Silente', desc: 'Triple embestida cortando a todos en el camino.' },
+      { name: 'Prisión Glacial', desc: 'Congela en área y clava estalactitas de hielo.' },
+    ],
     burst: { name: 'Lotus Glacial', title: 'FROZEN STORM', desc: 'Congela a los enemigos en un radio.', kind: 'stun', power: 240, radius: 170 },
     stats: { hp: 880, atk: 98, range: 300, atkSpeed: 2.1, speed: 180 },
     palette: S('#c22b3f', '#e8eef7', '#2a1f33'),
@@ -148,6 +163,10 @@ export const HEROES: HeroDef[] = [
   {
     id: 'erian', name: 'Erian', epithet: 'El Puño Voltaje', role: 'duelist', weapon: 'Guantes de poder',
     elements: ['lightning'],
+    skills: [
+      { name: 'Cometa de Voltaje', desc: 'Embestida eléctrica que aturde a la fila.' },
+      { name: 'Torbellino de Acero', desc: 'Ráfaga giratoria de ondas de choque en 360°.' },
+    ],
     burst: { name: 'Voltaje Carmesí', title: 'VOLTAGE OVERDRIVE', desc: 'Golpe eléctrico que aturde en cadena.', kind: 'stun', power: 300, radius: 140 },
     stats: { hp: 1080, atk: 112, range: 120, atkSpeed: 1.65, speed: 190 },
     palette: S('#ff9ec4', '#ff5a5a', '#3a2340'),
@@ -160,6 +179,10 @@ export const HEROES: HeroDef[] = [
   {
     id: 'elian', name: 'Elian', epithet: 'La Espada Gemela', role: 'duelist', weapon: 'Espadas',
     elements: ['light'],
+    skills: [
+      { name: 'Cruz Radiante', desc: 'Cruces de luz perforantes que cruzan el mapa.' },
+      { name: 'Columnas del Juicio', desc: 'Pilares de luz caen sobre los demonios.' },
+    ],
     burst: { name: 'Estela Radiante', title: 'RADIANT CROSS', desc: 'Avanza dejando un rastro de luz cortante.', kind: 'dash', power: 340, radius: 130 },
     stats: { hp: 1060, atk: 116, range: 125, atkSpeed: 1.55, speed: 185 },
     palette: S('#ff9ec4', '#ff5a5a', '#3a2340'),
@@ -172,6 +195,10 @@ export const HEROES: HeroDef[] = [
   {
     id: 'nova', name: 'Nova', epithet: 'El Rifle del Vacío', role: 'ranger', weapon: 'Rifle de asalto',
     elements: ['dark'],
+    skills: [
+      { name: 'Railgun del Vacío', desc: 'Rayo cargado que atraviesa toda la línea.' },
+      { name: 'Singularidad', desc: 'Agujero negro que atrae y desgarra en un punto.' },
+    ],
     burst: { name: 'Agujero Negro', title: 'VOID IMPLOSION', desc: 'Atrae y aplasta a los demonios en un punto.', kind: 'aoe', power: 380, radius: 200 },
     stats: { hp: 920, atk: 118, range: 370, atkSpeed: 1.45, speed: 155 },
     palette: S('#f2c14e', '#6fb7ff', '#20263d'),
@@ -184,6 +211,10 @@ export const HEROES: HeroDef[] = [
   {
     id: 'lucia', name: 'Lucia', epithet: 'La Invocadora Estelar', role: 'summoner', weapon: 'Plasma de energía',
     elements: ['summon'],
+    skills: [
+      { name: 'Legión Menor', desc: 'Convoca tres centinelas de plasma.' },
+      { name: 'Coro Estelar', desc: 'Cuatro estrellas teledirigidas persiguen a los demonios.' },
+    ],
     burst: { name: 'Legión Estelar', title: 'STELLAR LEGION', desc: 'Invoca centinelas de plasma que combaten por ti.', kind: 'summon', power: 190, radius: 160 },
     stats: { hp: 860, atk: 96, range: 310, atkSpeed: 1.15, speed: 150 },
     palette: S('#9fe8ff', '#7dffb0', '#233a5c'),
@@ -196,6 +227,10 @@ export const HEROES: HeroDef[] = [
   {
     id: 'dhan', name: 'Dhan', epithet: 'El Verdugo Trino', role: 'ranger', weapon: 'Desert Eagle duales',
     elements: ['fire', 'dark', 'light'],
+    skills: [
+      { name: 'Ronda Tridente', desc: 'Tres disparos grandes: quema, perfora y ralentiza.' },
+      { name: 'Paso del Verdugo', desc: 'Se teletransporta al enemigo más lejano y descarga.' },
+    ],
     burst: { name: 'Trinidad', title: 'TRINITY VERDICT', desc: 'Tres disparos elementales que arrasan el carril.', kind: 'barrage', power: 360, radius: 180 },
     stats: { hp: 980, atk: 122, range: 340, atkSpeed: 1.5, speed: 165 },
     palette: S('#d8d8e8', '#ff4d4d', '#2b2036'),
@@ -208,6 +243,10 @@ export const HEROES: HeroDef[] = [
   {
     id: 'yuri', name: 'Yuri', epithet: 'La Artillera Imparable', role: 'artillery', weapon: 'Lanzagranadas',
     elements: ['earth', 'fire'],
+    skills: [
+      { name: 'Bombardeo Total', desc: 'Seis granadas cubren todo el campo.' },
+      { name: 'Muro Ígneo', desc: 'Línea de explosiones que arde y empuja.' },
+    ],
     burst: { name: 'Meteoro Táctico', title: 'TACTICAL METEOR', desc: 'Bombardeo masivo en toda la zona.', kind: 'aoe', power: 460, radius: 240 },
     stats: { hp: 940, atk: 120, range: 380, atkSpeed: 0.95, speed: 150 },
     palette: S('#ff9b3d', '#7dff8a', '#33402a'),
@@ -220,6 +259,10 @@ export const HEROES: HeroDef[] = [
   {
     id: 'jauren', name: 'Jauren', epithet: 'El Grimorio Viviente', role: 'summoner', weapon: 'Grimorio',
     elements: ['summon', 'dark'],
+    skills: [
+      { name: 'Espíritus Devoradores', desc: 'Tres orbes hambrientos persiguen presas.' },
+      { name: 'Sello de Tinta', desc: 'Maldición de tinta: veneno y lentitud en área.' },
+    ],
     burst: { name: 'Grimorio Abierto', title: 'DARK DEVOURER', desc: 'Invoca espíritus oscuros que devoran a los enemigos.', kind: 'summon', power: 210, radius: 170 },
     stats: { hp: 900, atk: 108, range: 320, atkSpeed: 1.05, speed: 150 },
     palette: S('#58d6a0', '#9fe8ff', '#1e332b'),
@@ -232,6 +275,10 @@ export const HEROES: HeroDef[] = [
   {
     id: 'seres', name: 'Seres', epithet: 'La Lanza del Eclipse', role: 'vanguard', weapon: 'Lanza',
     elements: ['dark', 'light'],
+    skills: [
+      { name: 'Ciclón del Eclipse', desc: 'Giro de lanza que golpea 360° tres veces.' },
+      { name: 'Embestida Eterna', desc: 'Carga larga que atraviesa y empuja todo.' },
+    ],
     burst: { name: 'Eclipse de Lanza', title: 'ECLIPSE FINALE', desc: 'Barrido de luz y oscuridad que empuja a los demonios.', kind: 'dash', power: 330, radius: 160 },
     stats: { hp: 1420, atk: 92, range: 145, atkSpeed: 1.15, speed: 140 },
     palette: S('#24202e', '#ffe9a8', '#2e2a3a'),
@@ -244,6 +291,10 @@ export const HEROES: HeroDef[] = [
   {
     id: 'alucia', name: 'Alucia', epithet: 'La Reina de los Naipes', role: 'ranger', weapon: 'Naipes',
     elements: ['fire', 'lightning'],
+    skills: [
+      { name: 'Truco Real', desc: 'Abanico de cinco naipes con efectos al azar.' },
+      { name: 'Juego Sucio', desc: 'Naipes que rebotan por todo el mapa explotando.' },
+    ],
     burst: { name: 'Póker de la Reina', title: 'ROYAL FLUSH', desc: 'Lanza cinco naipes explosivos en abanico.', kind: 'barrage', power: 350, radius: 190 },
     stats: { hp: 880, atk: 110, range: 320, atkSpeed: 1.75, speed: 170 },
     palette: S('#e8394f', '#7b3fa8', '#16101a'),
@@ -256,6 +307,10 @@ export const HEROES: HeroDef[] = [
   {
     id: 'mercireless', name: 'Mercireless', epithet: 'El Grimorio Endemoniado', role: 'arcanist', weapon: 'Grimorio endemoniado',
     elements: ['poison', 'fire', 'wind'],
+    skills: [
+      { name: 'Miasma', desc: 'Charcos venenosos que persisten en el suelo.' },
+      { name: 'Vórtice Abisal', desc: 'Torbellino que atrae y desgarra sin piedad.' },
+    ],
     burst: { name: 'Apocalipsis Verdoso', title: 'POISON APOCALYPSE', desc: 'Nube venenosa que quema y dispersa en área.', kind: 'dot', power: 300, radius: 220 },
     stats: { hp: 920, atk: 126, range: 330, atkSpeed: 1.25, speed: 150 },
     palette: S('#2a2630', '#1a1418', '#1d1420'),
@@ -293,6 +348,8 @@ export const DIFFICULTY_BY_ID: Record<DifficultyId, DifficultyDef> = Object.from
   DIFFICULTIES.map((d) => [d.id, d])
 ) as Record<DifficultyId, DifficultyDef>;
 
+export type StageTheme = 'city' | 'woods' | 'ruins' | 'industrial' | 'cave' | 'abyss' | 'palace';
+
 export interface StageDef {
   id: number;
   name: string;
@@ -300,6 +357,7 @@ export interface StageDef {
   waves: number;
   corruption: number; // 0..1
   boss: string;
+  theme: StageTheme;
   palette: { sky: string; fog: string; ground: string; accent: string };
 }
 
@@ -330,8 +388,23 @@ const stageNames: Array<[string, string, string]> = [
   ['Alma del Núcleo', 'Drearia resiste. Demuestra por qué', 'Alma del Núcleo'],
 ];
 
+/** Tema visual de cada fase (mundo variado: no todo es la misma ciudad) */
+const stageThemes: StageTheme[] = [
+  'city', 'city', 'city', 'woods',      // Plaza · Avenida · Callejón · Mercado
+  'ruins', 'industrial', 'city', 'city', // Catedral · Distrito · Puente · Torres
+  'industrial', 'cave', 'industrial', 'cave', // Estación · Alcantarillas · Lab · Nido
+  'ruins', 'industrial', 'ruins', 'city', // Barrera · Cementerio · Templo · Skyline
+  'abyss', 'abyss', 'city', 'abyss',     // Nexo · Puerta · Distrito Cero · Corazón
+  'palace', 'palace', 'abyss', 'abyss',  // Palacio · Trono · Grieta · Alma
+];
+
 export const STAGES: StageDef[] = stageNames.map(([name, subtitle, boss], i) => {
   const corruption = (i + 1) / 24;
+  const theme = stageThemes[i];
+  const themeAccents: Record<StageTheme, string> = {
+    city: '#ff5a8a', woods: '#8bff7a', ruins: '#ffe08a', industrial: '#6be4ff',
+    cave: '#7dffb0', abyss: '#b06bff', palace: '#ffd166',
+  };
   return {
     id: i + 1,
     name,
@@ -339,11 +412,12 @@ export const STAGES: StageDef[] = stageNames.map(([name, subtitle, boss], i) => 
     waves: 3 + Math.floor(i / 4),
     corruption,
     boss,
+    theme,
     palette: {
       sky: `hsl(${268 - i * 4} ${38 + i}% ${12 + Math.round(i * 0.6)}%)`,
       fog: `hsla(${280 - i * 3} 60% ${18 + Math.round(i * 0.9)}% / 0.55)`,
       ground: `hsl(${250 + i * 2} 22% ${10 + Math.round(i * 0.4)}%)`,
-      accent: i < 8 ? '#ff5a8a' : i < 16 ? '#b06bff' : '#7dff6a',
+      accent: themeAccents[theme],
     },
   };
 });
@@ -369,7 +443,13 @@ export const ENEMY_TYPES: EnemyDef[] = [
   { id: 'stalker', name: 'Acechador', hp: 145, atk: 21, speed: 72, range: 52, size: 22, color: '#7a4fb0', element: 'dark', boss: false, flying: false },
   { id: 'brute', name: 'Bruto de Piedra', hp: 390, atk: 27, speed: 30, range: 58, size: 32, color: '#5c6b4a', element: 'earth', boss: false },
   { id: 'caster', name: 'Ojo Maldito', hp: 195, atk: 23, speed: 38, range: 240, size: 22, color: '#ff7ad9', element: 'summon', boss: false, flying: true },
+  { id: 'elite', name: 'Élite Corrupto', hp: 640, atk: 33, speed: 55, range: 58, size: 27, color: '#ff8a3d', element: 'dark', boss: false },
   { id: 'boss', name: 'Jefe Demoníaco', hp: 1500, atk: 50, speed: 28, range: 74, size: 44, color: '#ff3b5c', element: 'dark', boss: true },
+  // --- jefes con IA propia: cada uno pelea distinto ---
+  { id: 'boss_brute', name: 'Coloso Rampante', hp: 3200, atk: 56, speed: 40, range: 70, size: 42, color: '#8bd06b', element: 'earth', boss: true },
+  { id: 'boss_watcher', name: 'Vigía del Abismo', hp: 2300, atk: 42, speed: 34, range: 320, size: 36, color: '#ff7ad9', element: 'summon', boss: true, flying: true },
+  { id: 'boss_reaper', name: 'Segador de Almas', hp: 2100, atk: 47, speed: 96, range: 62, size: 34, color: '#b06bff', element: 'dark', boss: true },
+  { id: 'boss_knight', name: 'Caballero Herético', hp: 3600, atk: 48, speed: 26, range: 68, size: 38, color: '#6fe3ff', element: 'ice', boss: true },
 ];
 
 export function maxPartyForDifficulty(d: DifficultyId): number {

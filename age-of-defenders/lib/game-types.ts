@@ -102,6 +102,14 @@ export interface EnemyRuntime {
   vy: number;
   /** Está cayendo de un piso superior */
   falling: boolean;
+  /** IA de jefes: temporizador de embestida (Coloso) */
+  dashT: number;
+  /** IA de jefes: recarga de la embestida */
+  dashCd: number;
+  /** IA de jefes: recarga de invocación (Vigía, Caballero) */
+  summonCd: number;
+  /** IA de jefes: recarga del teletransporte (Segador) */
+  teleCd: number;
 }
 
 export interface Projectile {
@@ -131,6 +139,10 @@ export interface Projectile {
   kind?: 'bullet' | 'shuriken' | 'card' | 'grenade' | 'ray' | 'orb' | 'wave';
   /** Girar al volar (shuriken/naipes) */
   spinR?: number;
+  /** Teledirigido: fuerza de giro hacia el enemigo más cercano (estrellas/orbes) */
+  home?: number;
+  /** Empuje horizontal al impactar (Embestida de Seres) */
+  pushHit?: number;
 }
 
 export interface Particle {

@@ -1055,12 +1055,28 @@ p {
 
 .action-cluster {
   position: absolute;
-  right: max(12px, env(safe-area-inset-right));
-  bottom: calc(16px + env(safe-area-inset-bottom));
-  width: 210px;
-  height: 210px;
+  right: max(10px, env(safe-area-inset-right));
+  bottom: calc(12px + env(safe-area-inset-bottom));
+  width: 164px;
+  height: 172px;
   z-index: 6;
 }
+
+/* nombre de la skill activa junto a los botones S1/S2 */
+.skill-label {
+  position: absolute;
+  right: 100%;
+  margin-right: 7px;
+  white-space: nowrap;
+  font-size: 9.5px;
+  font-weight: 800;
+  letter-spacing: 0.03em;
+  color: rgba(255, 255, 255, 0.85);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.9);
+  pointer-events: none;
+}
+.skill-label.s1-label { bottom: 108px; }
+.skill-label.s2-label { bottom: 146px; color: rgba(255, 224, 138, 0.9); }
 
 .action-btn {
   position: absolute;
@@ -1072,60 +1088,61 @@ p {
   letter-spacing: 0.04em;
   color: #fff;
   border: 1px solid rgba(255, 255, 255, 0.25);
-  background: radial-gradient(circle at 35% 30%, rgba(255, 255, 255, 0.25), rgba(40, 24, 64, 0.9) 60%);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5), inset 0 1px 4px rgba(255, 255, 255, 0.2);
-  backdrop-filter: blur(4px);
+  background: radial-gradient(circle at 35% 30%, rgba(255, 255, 255, 0.25), rgba(40, 24, 64, 0.72) 60%);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45), inset 0 1px 4px rgba(255, 255, 255, 0.2);
+  backdrop-filter: blur(2px);
   touch-action: none;
+  opacity: 0.92;
 }
 
 .action-btn:active { transform: scale(0.94); }
 
 .action-btn.attack {
-  width: 86px;
-  height: 86px;
-  right: 6px;
-  bottom: 6px;
-  font-size: 13px;
+  width: 64px;
+  height: 64px;
+  right: 4px;
+  bottom: 4px;
+  font-size: 12px;
   background: radial-gradient(circle at 35% 30%, #ffd9ea, #ff4d8a 55%, #7a1f3d);
   border-color: rgba(255, 255, 255, 0.45);
 }
 
 .action-btn.dodge {
-  width: 58px;
-  height: 58px;
-  right: 104px;
-  bottom: 18px;
+  width: 44px;
+  height: 44px;
+  right: 78px;
+  bottom: 14px;
 }
 
 .action-btn.skill1 {
-  width: 56px;
-  height: 56px;
-  right: 96px;
-  bottom: 88px;
+  width: 46px;
+  height: 46px;
+  right: 74px;
+  bottom: 70px;
   background: radial-gradient(circle at 35% 30%, #d8fbff, #2a9fd8 60%, #123a5c);
 }
 
 .action-btn.skill2 {
-  width: 50px;
-  height: 50px;
-  right: 22px;
-  bottom: 104px;
+  width: 44px;
+  height: 44px;
+  right: 16px;
+  bottom: 80px;
   background: radial-gradient(circle at 35% 30%, #e7ffe9, #2fae5f 60%, #0f3d22);
 }
 
 .action-btn.jump {
-  width: 52px;
-  height: 52px;
-  right: 14px;
-  bottom: 168px;
+  width: 42px;
+  height: 42px;
+  right: 10px;
+  bottom: 132px;
   background: radial-gradient(circle at 35% 30%, #d8fbff, #2a9fd8 60%, #123a5c);
 }
 
 .action-btn.burst {
-  width: 62px;
-  height: 62px;
-  right: 140px;
-  bottom: 118px;
+  width: 52px;
+  height: 52px;
+  right: 112px;
+  bottom: 100px;
   background: radial-gradient(circle at 35% 30%, #fff3c4, #ffb02e 60%, #6b3a00);
   border-color: rgba(255, 255, 255, 0.5);
 }
@@ -1612,7 +1629,7 @@ p {
 .gch-dmg {
   position: absolute;
   left: max(12px, env(safe-area-inset-left));
-  bottom: calc(178px + env(safe-area-inset-bottom));
+  bottom: calc(150px + env(safe-area-inset-bottom));
   z-index: 5;
   display: flex;
   flex-direction: column;
@@ -1663,41 +1680,40 @@ p {
 /* ------------------------------------------------- barra del escuadrón */
 .gch-party {
   position: absolute;
-  left: 50%;
-  transform: translateX(-50%);
-  bottom: calc(8px + env(safe-area-inset-bottom));
+  left: 10px;
+  top: calc(34px + env(safe-area-inset-top));
   display: flex;
-  gap: 7px;
+  gap: 6px;
   z-index: 6;
-  padding: 7px 9px;
-  border-radius: 16px;
-  background: rgba(8, 5, 15, 0.62);
+  padding: 5px 7px;
+  border-radius: 12px;
+  background: rgba(8, 5, 15, 0.5);
   border: 1px solid rgba(255, 255, 255, 0.1);
-  backdrop-filter: blur(8px);
-  max-width: min(560px, 62vw);
+  backdrop-filter: blur(6px);
+  max-width: min(520px, 52vw);
 }
 
 .gch-slot {
   position: relative;
-  width: 62px;
+  width: 44px;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   padding: 0;
-  border-radius: 10px;
+  border-radius: 8px;
   transition: transform 0.12s ease;
 }
 
 .gch-slot.active {
-  transform: translateY(-5px);
+  transform: translateY(-3px);
 }
 
 .gch-portrait {
   position: relative;
-  width: 52px;
-  height: 52px;
-  border-radius: 11px;
+  width: 40px;
+  height: 40px;
+  border-radius: 9px;
   overflow: hidden;
   border: 2px solid rgba(255, 255, 255, 0.2);
   background: #120c1e;
@@ -1757,10 +1773,10 @@ p {
 .gch-slot-skills span {
   flex: 1;
   text-align: center;
-  font-size: 8.5px;
+  font-size: 7.5px;
   font-weight: 900;
-  padding: 2px 0;
-  border-radius: 5px;
+  padding: 1px 0;
+  border-radius: 4px;
   color: #0a0612;
   background: linear-gradient(180deg, #d8fbff, #2a9fd8);
   border: 1px solid rgba(255, 255, 255, 0.3);
@@ -1797,11 +1813,22 @@ p {
 }
 
 @media (max-width: 760px) {
-  .gch-party { max-width: 58vw; }
-  .gch-slot { width: 52px; }
-  .gch-portrait { width: 44px; height: 44px; }
-  .gch-dmg { bottom: calc(160px + env(safe-area-inset-bottom)); }
-  .gch-dmg-row { min-width: 140px; font-size: 10px; }
+  .gch-party { max-width: 46vw; }
+  .gch-slot { width: 40px; }
+  .gch-portrait { width: 36px; height: 36px; }
+  .gch-dmg-row { min-width: 130px; font-size: 10px; }
+  .skill-label { font-size: 8.5px; }
+}
+
+/* ------------------------------------------------- modo UI oculta */
+.game-shell.hud-hidden .gch-party,
+.game-shell.hud-hidden .gch-dmg,
+.game-shell.hud-hidden .action-cluster,
+.game-shell.hud-hidden .joystick-zone {
+  display: none;
+}
+.game-shell.hud-hidden .gch-top {
+  opacity: 0.28;
 }
 
 .action-btn.burst .cd-mask {

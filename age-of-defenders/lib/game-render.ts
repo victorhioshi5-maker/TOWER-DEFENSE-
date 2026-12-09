@@ -8,13 +8,13 @@
 // Los enemigos son símbolos demoníacos abstractos dibujados con formas.
 // ---------------------------------------------------------------------------
 
-import { ELEMENTS, type StageDef } from './data';
+import { ELEMENTS, type StageDef, type StageTheme } from './data';
 import type { EnemyRuntime, HeroRuntime, Particle, Projectile, Summon } from './game-types';
 
-export const VIEW_W = 960;
-export const VIEW_H = 540;
+export const VIEW_W = 1200;
+export const VIEW_H = 675;
 export const WORLD_W = 3800;
-export const GROUND_Y = 468;
+export const GROUND_Y = 592;
 export const CORE_X = 96;
 
 /**
@@ -28,8 +28,8 @@ export interface PlatformRect {
   w: number;
 }
 
-export const MID_Y = 384;
-export const TOP_Y = 300;
+export const MID_Y = 500;
+export const TOP_Y = 408;
 export const PLATFORMS: PlatformRect[] = [
   { x: 330, y: MID_Y, w: 330 },
   { x: 880, y: MID_Y, w: 340 },
@@ -292,7 +292,19 @@ function drawShadow(ctx: CanvasRenderingContext2D, x: number, y: number, w: numb
 // Héroes: arte IA de cuerpo entero con animación de combate
 // ---------------------------------------------------------------------------
 
-const HERO_BODY_H = 148;
+const HERO_BODY_H = 126;
+
+/** Altura de las manos/arma sobre los pies: de aquí salen los disparos
+ *  (antes salían de las rodillas: “dispara hasta por las rodillas”). */
+export function handHeight(hero: HeroRuntime): number {
+  const id = hero.def.id;
+  if (id === 'yuri') return Math.round(HERO_BODY_H * 0.62); // lanzagranadas al hombro
+  if (id === 'nova') return Math.round(HERO_BODY_H * 0.58); // rifle apoyado
+  if (id === 'aria' || id === 'alucia') return Math.round(HERO_BODY_H * 0.66); // lanzar sobre la cabeza
+  if (id === 'lucia' || id === 'jauren' || id === 'mercireless') return Math.round(HERO_BODY_H * 0.7); // grimorio flotante
+  if (id === 'erian' || id === 'elian' || id === 'seres') return Math.round(HERO_BODY_H * 0.48); // puños/lanza
+  return Math.round(HERO_BODY_H * 0.55); // pistolas
+}
 
 /** Imagen fantasma de la esquiva / impulso (estela del ESQ) */
 export interface GhostAfterimage {
@@ -513,6 +525,8 @@ function drawRigged(
     : Math.sin(t * 2.0 + hero.anim) * 1.5; // respiración en reposo
 
   // --- poses de ataque por arquetipo ---
+  const arch = heroArchetype(hero.def.id);
+  const shooting = hero.attackAnim > 0 && (arch === 'shooter' || arch === 'artillery');
   if (lunging > 0) {
     // melé: torsión hacia adelante + zancada delantera
     torsoRot += 0.26 * lunging;
@@ -523,6 +537,10 @@ function drawRigged(
     // tirador/artillera: retroceso del torso
     torsoRot += -hero.recoil * 1.15;
     torsoDx += -hero.recoil * 14;
+  }
+  if (shooting && hero.recoil <= 0) {
+    // sostener el arma en alto mientras dispara (pose de tiro firme)
+    torsoRot += 0.05;
   }
   if (hero.spin > 0) {
     // arrojadizo: armado hacia atrás y látigo hacia adelante (sin giro completo)
@@ -548,8 +566,15 @@ function drawRigged(
   const lerp = (a: number, b: number, u: number) => a + (b - a) * Math.min(1, Math.max(0, u));
   let armARot = 0;
   let armBRot = 0;
+  // pose base de arma en mano mientras dura el disparo (arma hacia adelante)
+  const aiming = shooting || (arch === 'thrower' && hero.spin > 0);
   if (rig.parts.armA || rig.parts.armB) {
-    if (moving) {
+    if (aiming) {
+      // tirador/artillera: brazo del arma firme hacia adelante (horizontal)
+      const gunBase = arch === 'artillery' ? -1.02 : -1.3;
+      armBRot = gunBase + hero.recoil * 0.5;
+      armARot = arch === 'artillery' ? -0.7 : -0.45; // brazo de apoyo
+    } else if (moving) {
       // carrera: brazos en fase opuesta a las piernas del mismo lado
       armARot = swing * (rig.swA / 0.36);
       armBRot = -swing * (rig.swB / 0.36);
@@ -564,7 +589,6 @@ function drawRigged(
       armBRot -= 0.5 * scB;
     }
     const q = attack > 0 ? 1 - attack / 0.32 : 1;
-    const arch = heroArchetype(hero.def.id);
     if (lunging > 0) {
       // melé: armado hacia atrás → barrido de golpe → recuperación
       if (q < 0.3) armBRot += lerp(0, 0.85, q / 0.3) * scB;
@@ -573,9 +597,8 @@ function drawRigged(
       armARot += Math.sin(Math.min(1, q) * Math.PI) * 0.22 * scA;
     }
     if (arch === 'shooter') {
-      // tirador: fuego arriba del arma (muzzle climb) con el retroceso
-      armBRot -= hero.recoil * 2.4 * scB;
-      armARot -= hero.recoil * 0.9 * scA;
+      // tirador: patada del arma hacia arriba con el retroceso
+      armBRot += hero.recoil * 0.7 * scB;
     }
     if (hero.spin > 0) {
       // arrojadizo: armado atrás → látigo hacia adelante
@@ -841,6 +864,42 @@ export function drawHeroSprite(
 export function drawEnemySprite(ctx: CanvasRenderingContext2D, e: EnemyRuntime, t: number, art: HTMLCanvasElement | null = null): void {
   const walk = Math.sin(t * 9 + e.seed * 40);
   const s = e.size / 22;
+
+  // aura distintiva en el suelo: jefes y élites se reconocen de un vistazo
+  if (e.boss) {
+    const pulse = 0.6 + Math.sin(t * 4 + e.seed * 10) * 0.4;
+    const aura = ELEMENTS[e.element].color;
+    ctx.save();
+    ctx.globalAlpha = 0.42 * pulse;
+    const g = ctx.createRadialGradient(e.x, e.y, 4, e.x, e.y, e.size * 2.8);
+    g.addColorStop(0, `${aura}99`);
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.ellipse(e.x, e.y, e.size * 2.8, e.size * 0.95, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // orbes de poder orbitando
+    ctx.globalAlpha = 0.85;
+    ctx.fillStyle = aura;
+    ctx.shadowColor = aura;
+    ctx.shadowBlur = 8;
+    for (let k = 0; k < 3; k++) {
+      const a = t * 2.2 + (k * Math.PI * 2) / 3;
+      ctx.beginPath();
+      ctx.arc(e.x + Math.cos(a) * e.size * 2.0, e.y - e.size * 1.7 + Math.sin(a) * e.size * 0.5, 3.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  } else if (e.defId === 'elite') {
+    ctx.save();
+    ctx.globalAlpha = 0.3 + Math.sin(t * 5 + e.seed * 20) * 0.12;
+    ctx.strokeStyle = '#ff8a3d';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(e.x, e.y, e.size * 1.7, e.size * 0.6, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
 
   if (art) {
     // Arte IA de cuerpo entero (PNG recortado)
@@ -1680,28 +1739,57 @@ export function drawBackground(
   ctx.arc(moonX + 10, moonY + 8, 5, 0, Math.PI * 2);
   ctx.fill();
 
-  // capa lejana: skyline
-  drawSkyline(ctx, camX * 0.16, 300, 118, shade(stage.palette.sky, -0.5), 0.75, 0);
-  // capa media: edificios rotos con ventanas neón
-  drawSkyline(ctx, camX * 0.38 + 60, 360, 170, shade(stage.palette.sky, -0.66), 0.95 + corruption * 0.5, corruption);
-  // venas de corrupción en capa media
-  ctx.strokeStyle = stage.palette.accent;
-  ctx.globalAlpha = 0.3 + corruption * 0.35;
-  ctx.lineWidth = 2;
-  for (let i = 0; i < 9; i++) {
-    const bx = ((hash(i * 5.5) * 2600 - camX * 0.38) % 1400 + 1400) % 1400 - 200;
-    const bh = 170 * (0.55 + hash(i * 2.2) * 0.5);
-    const by = 360 - bh;
-    ctx.beginPath();
-    ctx.moveTo(bx + 20, by + bh * 0.3);
-    ctx.quadraticCurveTo(bx + 34, by + bh * 0.6, bx + 12, by + bh);
-    ctx.stroke();
+  // capas de escenario según el tema de la fase (mundo variado)
+  switch (stage.theme) {
+    case 'woods':
+      drawWoodsLayer(ctx, stage, camX, t, 0);
+      drawWoodsLayer(ctx, stage, camX, t, 1);
+      break;
+    case 'ruins':
+      drawRuinsLayer(ctx, stage, camX, t, 0);
+      drawRuinsLayer(ctx, stage, camX, t, 1);
+      break;
+    case 'industrial':
+      drawIndustrialLayer(ctx, stage, camX, t, 0);
+      drawIndustrialLayer(ctx, stage, camX, t, 1);
+      break;
+    case 'cave':
+      drawCaveLayer(ctx, stage, camX, t, 0);
+      drawCaveLayer(ctx, stage, camX, t, 1);
+      break;
+    case 'abyss':
+      drawAbyssLayer(ctx, stage, camX, t, 0);
+      drawAbyssLayer(ctx, stage, camX, t, 1);
+      break;
+    case 'palace':
+      drawPalaceLayer(ctx, stage, camX, t, 0);
+      drawPalaceLayer(ctx, stage, camX, t, 1);
+      break;
+    default:
+      // capa lejana: skyline
+      drawSkyline(ctx, camX * 0.16, 400, 150, shade(stage.palette.sky, -0.5), 0.75, 0);
+      // capa media: edificios rotos con ventanas neón
+      drawSkyline(ctx, camX * 0.38 + 60, 500, 210, shade(stage.palette.sky, -0.66), 0.95 + corruption * 0.5, corruption);
+      // venas de corrupción en capa media
+      ctx.strokeStyle = stage.palette.accent;
+      ctx.globalAlpha = 0.3 + corruption * 0.35;
+      ctx.lineWidth = 2;
+      for (let i = 0; i < 9; i++) {
+        const bx = ((hash(i * 5.5) * 2600 - camX * 0.38) % 1400 + 1400) % 1400 - 200;
+        const bh = 210 * (0.55 + hash(i * 2.2) * 0.5);
+        const by = 500 - bh;
+        ctx.beginPath();
+        ctx.moveTo(bx + 20, by + bh * 0.3);
+        ctx.quadraticCurveTo(bx + 34, by + bh * 0.6, bx + 12, by + bh);
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+      break;
   }
-  ctx.globalAlpha = 1;
 
   // niebla en dos bandas que derivan
   for (let i = 0; i < 2; i++) {
-    const fy = 250 + i * 60;
+    const fy = 320 + i * 70;
     ctx.save();
     ctx.globalAlpha = 0.34 - i * 0.1;
     ctx.fillStyle = stage.palette.fog;
@@ -1769,11 +1857,12 @@ export function drawBackground(
     ctx.fillRect(dx, dy, 6 + hash(i) * 10, 3);
   }
 
-  // brasas de corrupción flotando
+  // brasas de corrupción flotando (color según el tema)
   const emberCount = Math.round(14 + corruption * 26);
+  const emberBase = stage.theme === 'cave' || stage.theme === 'woods' ? 260 : 220;
   for (let i = 0; i < emberCount; i++) {
     const ex = ((hash(i * 17.1) * 2000 + t * (9 + hash(i) * 16) - camX * 0.9) % (VIEW_W + 60) + VIEW_W + 60) % (VIEW_W + 60) - 30;
-    const ey = 180 + hash(i * 3.7) * 320 - ((t * 14 * (0.4 + hash(i * 2.9))) % 260);
+    const ey = emberBase + hash(i * 3.7) * 340 - ((t * 14 * (0.4 + hash(i * 2.9))) % 280);
     ctx.globalAlpha = 0.55 * Math.max(0, Math.min(1, (ey - 60) / 300));
     ctx.fillStyle = i % 3 === 0 ? stage.palette.accent : '#ff9a5a';
     ctx.beginPath();
@@ -1850,6 +1939,506 @@ function drawSkyline(
       ctx.restore();
     }
   }
+}
+
+// ---------------------------------------------------------------------------
+// Capas de escenario por tema (layer 0 = lejana, 1 = cercana)
+// ---------------------------------------------------------------------------
+
+/** Repite un adorno a lo largo del mundo con parallax (índice estable por seed) */
+function layerItems(camX: number, par: number, span: number, pad = 2): Array<{ i: number; x: number }> {
+  const start = Math.floor(camX * par / span) - 1;
+  const out: Array<{ i: number; x: number }> = [];
+  for (let k = 0; k < Math.ceil(VIEW_W / span) + pad; k++) {
+    const i = start + k;
+    out.push({ i, x: i * span - camX * par });
+  }
+  return out;
+}
+
+function drawWoodsLayer(
+  ctx: CanvasRenderingContext2D,
+  stage: StageDef,
+  camX: number,
+  t: number,
+  layer: 0 | 1
+): void {
+  const far = layer === 0;
+  const par = far ? 0.22 : 0.42;
+  const baseY = far ? 500 : 570;
+  const span = far ? 200 : 270;
+  const trunk = far ? shade(stage.palette.sky, -0.4) : shade(stage.palette.sky, -0.62);
+  const canopy = far ? '#14261b' : '#1b3626';
+  for (const { i, x } of layerItems(camX, par, span)) {
+    const seed = hash(i * 13.3 + (far ? 0 : 51));
+    const tx = x + hash(i * 7.7) * span * 0.45;
+    const h = (far ? 200 : 320) * (0.7 + seed * 0.55);
+    const w = (far ? 13 : 22) * (0.8 + seed);
+    // tronco
+    ctx.fillStyle = trunk;
+    ctx.beginPath();
+    ctx.moveTo(tx - w * 0.5, baseY);
+    ctx.lineTo(tx - w * 0.3, baseY - h);
+    ctx.lineTo(tx + w * 0.3, baseY - h);
+    ctx.lineTo(tx + w * 0.55, baseY);
+    ctx.closePath();
+    ctx.fill();
+    // raíces
+    ctx.beginPath();
+    ctx.moveTo(tx - w * 0.7, baseY);
+    ctx.lineTo(tx - w * 0.2, baseY - 8);
+    ctx.lineTo(tx + w * 0.3, baseY);
+    ctx.closePath();
+    ctx.fill();
+    // copa en 3 bloques
+    const cy = baseY - h;
+    ctx.fillStyle = canopy;
+    ctx.globalAlpha = far ? 0.9 : 1;
+    ctx.beginPath();
+    ctx.ellipse(tx, cy - 8, w * 3.2, h * 0.2 + 18, 0, 0, Math.PI * 2);
+    ctx.ellipse(tx - w * 1.8, cy + 14, w * 2.2, h * 0.14 + 12, 0, 0, Math.PI * 2);
+    ctx.ellipse(tx + w * 2.0, cy + 10, w * 2.4, h * 0.16 + 14, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 1;
+    if (!far) {
+      // lianas colgantes
+      ctx.strokeStyle = shade(canopy, 0.12);
+      ctx.lineWidth = 2;
+      for (let v = 0; v < 2; v++) {
+        const vx = tx + (v === 0 ? -w : w * 1.6);
+        const vy = cy + 18 + hash(i * 3.1 + v) * 30;
+        const sway = Math.sin(t * 1.4 + i + v * 2) * 5;
+        ctx.beginPath();
+        ctx.moveTo(vx, cy + 10);
+        ctx.quadraticCurveTo(vx + sway, (cy + vy) / 2, vx + sway * 0.6, vy);
+        ctx.stroke();
+      }
+      // musgo luminoso al pie
+      ctx.globalAlpha = 0.5 + Math.sin(t * 2 + i) * 0.2;
+      ctx.fillStyle = stage.palette.accent;
+      ctx.beginPath();
+      ctx.ellipse(tx, baseY - 2, w * 1.6, 3.2, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+  }
+}
+
+function drawRuinsLayer(
+  ctx: CanvasRenderingContext2D,
+  stage: StageDef,
+  camX: number,
+  t: number,
+  layer: 0 | 1
+): void {
+  const far = layer === 0;
+  const par = far ? 0.24 : 0.44;
+  const baseY = far ? 500 : 570;
+  const span = far ? 210 : 250;
+  const stone = far ? shade(stage.palette.sky, -0.36) : shade(stage.palette.sky, -0.6);
+  const gold = stage.palette.accent;
+  for (const { i, x } of layerItems(camX, par, span)) {
+    const seed = hash(i * 17.9 + (far ? 3 : 87));
+    const cx = x + hash(i * 5.3) * span * 0.4;
+    const h = (far ? 180 : 300) * (0.55 + seed * 0.6);
+    const w = (far ? 22 : 34);
+    const broken = seed > 0.72;
+    // fuste de la columna
+    ctx.fillStyle = stone;
+    ctx.fillRect(cx - w / 2, baseY - h, w, h);
+    // estrías verticales
+    ctx.strokeStyle = shade(stone, -0.3);
+    ctx.lineWidth = 1.4;
+    for (const fx of [-0.28, 0, 0.28]) {
+      ctx.beginPath();
+      ctx.moveTo(cx + w * fx, baseY - h + 4);
+      ctx.lineTo(cx + w * fx, baseY - 2);
+      ctx.stroke();
+    }
+    // capitel / base (solo si no está rota)
+    ctx.fillStyle = shade(stone, 0.14);
+    if (!broken) {
+      ctx.fillRect(cx - w * 0.72, baseY - h - 12, w * 1.44, 12);
+    } else {
+      // canto roto
+      ctx.beginPath();
+      ctx.moveTo(cx - w / 2, baseY - h);
+      ctx.lineTo(cx + w * 0.3, baseY - h + 9);
+      ctx.lineTo(cx + w / 2, baseY - h + 3);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.fillRect(cx - w * 0.66, baseY - 10, w * 1.32, 10);
+    if (!far && seed > 0.5) {
+      // arco roto hacia la siguiente columna
+      const nx = cx + span;
+      const ny = baseY - h;
+      ctx.strokeStyle = stone;
+      ctx.lineWidth = 12;
+      ctx.globalAlpha = 0.85;
+      ctx.beginPath();
+      ctx.moveTo(cx + w / 2, ny);
+      ctx.quadraticCurveTo(cx + span * 0.5, ny - 70, nx, ny + 20);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+    if (!far) {
+      // runa dorada flotando frente a la columna
+      const gx = cx + w * 0.9;
+      const gy = baseY - h * 0.55 + Math.sin(t * 1.6 + i * 2) * 7;
+      ctx.save();
+      ctx.globalAlpha = 0.55 + Math.sin(t * 2.2 + i) * 0.25;
+      ctx.strokeStyle = gold;
+      ctx.lineWidth = 1.6;
+      ctx.shadowColor = gold;
+      ctx.shadowBlur = 8;
+      ctx.beginPath();
+      ctx.arc(gx, gy, 7, 0, Math.PI * 2);
+      ctx.moveTo(gx - 4, gy + 9);
+      ctx.lineTo(gx + 4, gy + 9);
+      ctx.stroke();
+      ctx.restore();
+      // escombros al pie
+      ctx.fillStyle = shade(stone, -0.2);
+      ctx.fillRect(cx - w * 1.5, baseY - 5, 10, 5);
+      ctx.fillRect(cx + w * 0.9, baseY - 7, 8, 7);
+    }
+  }
+}
+
+function drawIndustrialLayer(
+  ctx: CanvasRenderingContext2D,
+  stage: StageDef,
+  camX: number,
+  t: number,
+  layer: 0 | 1
+): void {
+  const far = layer === 0;
+  const par = far ? 0.24 : 0.44;
+  const baseY = far ? 500 : 570;
+  const span = far ? 230 : 300;
+  const metal = far ? shade(stage.palette.sky, -0.4) : shade(stage.palette.sky, -0.62);
+  for (const { i, x } of layerItems(camX, par, span)) {
+    const seed = hash(i * 9.1 + (far ? 11 : 33));
+    const cx = x + hash(i * 4.7) * span * 0.4;
+    const chimney = seed > 0.45;
+    if (chimney) {
+      const h = (far ? 230 : 340) * (0.65 + seed * 0.4);
+      const w = far ? 26 : 40;
+      ctx.fillStyle = metal;
+      ctx.fillRect(cx - w / 2, baseY - h, w, h);
+      // anillos
+      ctx.fillStyle = shade(metal, 0.16);
+      for (let ry = baseY - h + 26; ry < baseY; ry += 46) {
+        ctx.fillRect(cx - w / 2 - 3, ry, w + 6, 7);
+      }
+      // luz de aviso
+      ctx.save();
+      ctx.globalAlpha = 0.5 + Math.sin(t * 3 + i * 2) * 0.4;
+      ctx.fillStyle = '#ff5470';
+      ctx.beginPath();
+      ctx.arc(cx, baseY - h - 7, 3.4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      if (!far) {
+        // humo que sale de la chimenea
+        for (let s = 0; s < 4; s++) {
+          const ph = (t * 26 + s * 40 + i * 13) % 130;
+          const sy = baseY - h - 10 - ph;
+          const sx = cx + Math.sin(t + s * 1.7 + i) * 9 + ph * 0.14;
+          ctx.globalAlpha = Math.max(0, 0.3 - ph / 500);
+          ctx.fillStyle = '#3a3448';
+          ctx.beginPath();
+          ctx.arc(sx, sy, 9 + ph * 0.14, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+        // rejilla brillante al pie
+        ctx.strokeStyle = stage.palette.accent;
+        ctx.globalAlpha = 0.5;
+        for (let g = 0; g < 4; g++) {
+          ctx.beginPath();
+          ctx.moveTo(cx - 14 + g * 8, baseY - 12);
+          ctx.lineTo(cx - 14 + g * 8, baseY);
+          ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
+      }
+    } else {
+      // tanque de almacenamiento
+      const h = (far ? 90 : 140) * (0.7 + seed);
+      const w = far ? 70 : 110;
+      ctx.fillStyle = metal;
+      roundRect(ctx, cx, baseY - h, w, h, 10);
+      ctx.fill();
+      ctx.fillStyle = shade(metal, 0.18);
+      ctx.fillRect(cx, baseY - h - 8, w, 10);
+      if (!far) {
+        // ventana de operación con luz
+        ctx.save();
+        ctx.globalAlpha = 0.75;
+        ctx.fillStyle = '#ffb35a';
+        ctx.shadowColor = '#ffb35a';
+        ctx.shadowBlur = 10;
+        ctx.fillRect(cx + w * 0.3, baseY - h * 0.62, w * 0.24, 10);
+        ctx.restore();
+        // tubería hacia el suelo
+        ctx.strokeStyle = shade(metal, 0.1);
+        ctx.lineWidth = 7;
+        ctx.beginPath();
+        ctx.moveTo(cx + w * 0.72, baseY - h * 0.5);
+        ctx.lineTo(cx + w * 0.72, baseY);
+        ctx.stroke();
+      }
+    }
+  }
+}
+
+function drawCaveLayer(
+  ctx: CanvasRenderingContext2D,
+  stage: StageDef,
+  camX: number,
+  t: number,
+  layer: 0 | 1
+): void {
+  const far = layer === 0;
+  const par = far ? 0.2 : 0.4;
+  const rock = far ? shade(stage.palette.sky, -0.34) : shade(stage.palette.sky, -0.58);
+  const glow = stage.palette.accent;
+  // estalactitas desde el techo
+  for (const { i, x } of layerItems(camX, par, far ? 150 : 190)) {
+    const seed = hash(i * 7.9 + (far ? 5 : 71));
+    const cx = x + hash(i * 3.3) * 90;
+    const len = (far ? 90 : 190) * (0.5 + seed);
+    const w = far ? 26 : 40;
+    ctx.fillStyle = rock;
+    ctx.beginPath();
+    ctx.moveTo(cx - w / 2, 0);
+    ctx.lineTo(cx + w / 2, 0);
+    ctx.lineTo(cx + (seed - 0.5) * 10, len);
+    ctx.closePath();
+    ctx.fill();
+    if (!far) {
+      // gota que cae de la punta
+      const drop = (t * 130 + i * 97) % 340;
+      ctx.globalAlpha = Math.max(0, 0.5 - drop / 680);
+      ctx.fillStyle = glow;
+      ctx.beginPath();
+      ctx.arc(cx + (seed - 0.5) * 10, len + drop, 2.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.globalAlpha = 1;
+    }
+  }
+  // estalagmites y cristales desde el suelo
+  for (const { i, x } of layerItems(camX, par, far ? 220 : 260)) {
+    const seed = hash(i * 11.7 + (far ? 9 : 63));
+    const cx = x + hash(i * 6.1) * 120;
+    const h = (far ? 110 : 190) * (0.45 + seed);
+    const w = far ? 34 : 52;
+    ctx.fillStyle = rock;
+    ctx.beginPath();
+    ctx.moveTo(cx - w / 2, GROUND_Y);
+    ctx.lineTo(cx, GROUND_Y - h);
+    ctx.lineTo(cx + w / 2, GROUND_Y);
+    ctx.closePath();
+    ctx.fill();
+    if (!far && seed > 0.4) {
+      // cristal luminoso incrustado
+      const gx = cx + w * 0.24;
+      const gy = GROUND_Y - h * 0.42;
+      const pulse = 0.55 + Math.sin(t * 2.4 + i * 2) * 0.3;
+      ctx.save();
+      ctx.globalAlpha = pulse;
+      ctx.fillStyle = glow;
+      ctx.shadowColor = glow;
+      ctx.shadowBlur = 14;
+      ctx.beginPath();
+      ctx.moveTo(gx, gy - 16);
+      ctx.lineTo(gx + 7, gy);
+      ctx.lineTo(gx, gy + 8);
+      ctx.lineTo(gx - 7, gy);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+}
+
+function drawAbyssLayer(
+  ctx: CanvasRenderingContext2D,
+  stage: StageDef,
+  camX: number,
+  t: number,
+  layer: 0 | 1
+): void {
+  const far = layer === 0;
+  const par = far ? 0.18 : 0.36;
+  const rock = far ? shade(stage.palette.sky, -0.3) : shade(stage.palette.sky, -0.55);
+  const rift = stage.palette.accent;
+  // rocas flotantes que suben y bajan
+  for (const { i, x } of layerItems(camX, par, far ? 240 : 300)) {
+    const seed = hash(i * 19.3 + (far ? 13 : 41));
+    const cx = x + hash(i * 8.1) * 130;
+    const cy = 190 + seed * (far ? 200 : 250) + Math.sin(t * 0.9 + i * 2.4) * (far ? 6 : 11);
+    const w = (far ? 60 : 110) * (0.6 + hash(i * 2.9));
+    const h = w * 0.42;
+    ctx.fillStyle = rock;
+    ctx.beginPath();
+    ctx.moveTo(cx - w / 2, cy);
+    ctx.lineTo(cx - w * 0.3, cy - h);
+    ctx.lineTo(cx + w * 0.24, cy - h * 0.8);
+    ctx.lineTo(cx + w / 2, cy);
+    ctx.lineTo(cx + w * 0.2, cy + h * 0.75);
+    ctx.lineTo(cx - w * 0.28, cy + h * 0.5);
+    ctx.closePath();
+    ctx.fill();
+    if (!far) {
+      // grieta brillante en la roca
+      ctx.save();
+      ctx.globalAlpha = 0.6 + Math.sin(t * 2.6 + i) * 0.25;
+      ctx.strokeStyle = rift;
+      ctx.lineWidth = 1.8;
+      ctx.shadowColor = rift;
+      ctx.shadowBlur = 9;
+      ctx.beginPath();
+      ctx.moveTo(cx - w * 0.18, cy - h * 0.4);
+      ctx.lineTo(cx - w * 0.02, cy);
+      ctx.lineTo(cx - w * 0.14, cy + h * 0.4);
+      ctx.stroke();
+      ctx.restore();
+      // escombros que suben (gravedad invertida)
+      const dy = (t * 30 + i * 61) % 320;
+      ctx.globalAlpha = Math.max(0, 0.4 - dy / 800);
+      ctx.fillStyle = rock;
+      ctx.fillRect(cx + w * 0.2, cy - dy, 4, 4);
+      ctx.globalAlpha = 1;
+    }
+  }
+  // rasgos del cielo: grietas del abismo
+  if (far) {
+    ctx.save();
+    for (let k = 0; k < 4; k++) {
+      const rx = ((hash(k * 23.7) * 2200 - camX * 0.1) % (VIEW_W + 300) + VIEW_W + 300) % (VIEW_W + 300) - 150;
+      const ry = 90 + hash(k * 4.4) * 160;
+      ctx.globalAlpha = 0.4 + Math.sin(t * 1.8 + k) * 0.2;
+      ctx.strokeStyle = rift;
+      ctx.lineWidth = 2.4;
+      ctx.shadowColor = rift;
+      ctx.shadowBlur = 12;
+      ctx.beginPath();
+      ctx.moveTo(rx, ry);
+      ctx.lineTo(rx + 34, ry + 12);
+      ctx.lineTo(rx + 52, ry + 4);
+      ctx.lineTo(rx + 84, ry + 20);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+}
+
+function drawPalaceLayer(
+  ctx: CanvasRenderingContext2D,
+  stage: StageDef,
+  camX: number,
+  t: number,
+  layer: 0 | 1
+): void {
+  const far = layer === 0;
+  const par = far ? 0.22 : 0.44;
+  const baseY = far ? 500 : 570;
+  const span = far ? 220 : 280;
+  const wall = far ? shade(stage.palette.sky, -0.34) : shade(stage.palette.sky, -0.58);
+  const gold = '#ffd166';
+  const crimson = '#8f1d2c';
+  for (const { i, x } of layerItems(camX, par, span)) {
+    const seed = hash(i * 15.1 + (far ? 7 : 29));
+    const cx = x + hash(i * 4.9) * span * 0.4;
+    const h = (far ? 260 : 380) * (0.6 + seed * 0.45);
+    const w = far ? 34 : 48;
+    // pilar
+    ctx.fillStyle = wall;
+    ctx.fillRect(cx - w / 2, baseY - h, w, h);
+    // capitel y base dorados
+    ctx.fillStyle = shade(gold, -0.55);
+    ctx.fillRect(cx - w * 0.78, baseY - h - 12, w * 1.56, 12);
+    ctx.fillRect(cx - w * 0.72, baseY - 10, w * 1.44, 10);
+    if (!far) {
+      // estandarte colgante
+      const bw = w * 1.7;
+      const by = baseY - h + 20;
+      const bh = 110 + seed * 70;
+      const sway = Math.sin(t * 1.3 + i) * 4;
+      ctx.fillStyle = crimson;
+      ctx.beginPath();
+      ctx.moveTo(cx - bw / 2, by);
+      ctx.lineTo(cx + bw / 2, by);
+      ctx.lineTo(cx + bw / 2 + sway, by + bh);
+      ctx.lineTo(cx, by + bh - 16);
+      ctx.lineTo(cx - bw / 2 + sway, by + bh);
+      ctx.closePath();
+      ctx.fill();
+      // emblema dorado
+      ctx.save();
+      ctx.globalAlpha = 0.8;
+      ctx.fillStyle = gold;
+      ctx.beginPath();
+      ctx.arc(cx + sway * 0.5, by + bh * 0.4, 8, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+      // antorcha con llama viva
+      const fx = cx + w * 0.95;
+      const fy = baseY - h * 0.5;
+      ctx.fillStyle = shade(gold, -0.3);
+      ctx.fillRect(fx - 3, fy, 6, 26);
+      const flick = Math.sin(t * 11 + i * 3) * 2;
+      ctx.save();
+      ctx.globalAlpha = 0.85;
+      ctx.fillStyle = '#ffb35a';
+      ctx.shadowColor = '#ffb35a';
+      ctx.shadowBlur = 14;
+      ctx.beginPath();
+      ctx.ellipse(fx, fy - 6 + flick * 0.4, 4.4, 9 + flick, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+}
+
+/** Zona persistente en el suelo (miasma, muro ígneo, sello, vórtice, singularidad) */
+export function drawZone(
+  ctx: CanvasRenderingContext2D,
+  z: { x: number; y: number; r: number; time: number; color: string; pull?: number },
+  t: number
+): void {
+  const fade = Math.min(1, z.time / 0.8);
+  ctx.save();
+  ctx.globalAlpha = 0.42 * fade;
+  const g = ctx.createRadialGradient(z.x, z.y, 2, z.x, z.y, z.r);
+  g.addColorStop(0, `${z.color}8c`);
+  g.addColorStop(1, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.ellipse(z.x, z.y, z.r, z.r * 0.42, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // remolino giratorio (más rápido si atrae)
+  ctx.globalAlpha = 0.8 * fade;
+  ctx.strokeStyle = z.color;
+  ctx.lineWidth = 1.6;
+  const arms = z.pull ? 3 : 2;
+  for (let k = 0; k < arms; k++) {
+    ctx.beginPath();
+    const a0 = t * (z.pull ? 4.2 : 1.7) + (k * Math.PI * 2) / arms;
+    for (let s = 0; s <= 10; s++) {
+      const rr = z.r * (1 - s / 10);
+      const aa = a0 + s * 0.6 * (z.pull ? 1 : 0.6);
+      const px = z.x + Math.cos(aa) * rr;
+      const py = z.y + Math.sin(aa) * rr * 0.42;
+      if (s === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
 }
 
 // ---------------------------------------------------------------------------

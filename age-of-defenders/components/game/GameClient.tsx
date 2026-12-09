@@ -66,6 +66,8 @@ export default function GameClient() {
   const [toastKey, setToastKey] = useState(0);
   const [rotateDismissed, setRotateDismissed] = useState(false);
   const [invalidReason, setInvalidReason] = useState('');
+  /** Ocultar la interfaz para ver la acción sin estorbos */
+  const [hudHidden, setHudHidden] = useState(false);
   const [context, setContext] = useState<{ stageId: number; difficulty: DifficultyId; hero: HeroDef | null }>({
     stageId: 1,
     difficulty: 'normal',
@@ -255,7 +257,7 @@ export default function GameClient() {
   const profile = getActiveProfile();
 
   return (
-    <div className="game-shell">
+    <div className={`game-shell ${hudHidden ? 'hud-hidden' : ''}`}>
       <div className="game-stage">
         <canvas ref={canvasRef} className="game-canvas" />
       </div>
@@ -285,6 +287,13 @@ export default function GameClient() {
         </div>
         <div className="gch-top-right">
           <div className="gch-timer">{formatTime(hud.time)}</div>
+          <button
+            className={`gch-auto ${hudHidden ? 'on' : ''}`}
+            onClick={() => setHudHidden((v) => !v)}
+            title="Ocultar/mostrar interfaz para ver todo el campo"
+          >
+            {hudHidden ? 'UI +' : 'UI -'}
+          </button>
           <button
             className={`gch-auto ${hud.autoSkill ? 'on' : ''}`}
             onClick={() => engineRef.current?.setAutoSkill(!hud.autoSkill)}
@@ -326,6 +335,8 @@ export default function GameClient() {
 
       {/* ------------------------------------------------ acciones */}
       <div className="action-cluster">
+        <span className="skill-label s1-label">{activeDef?.skills[0]?.name ?? ''}</span>
+        <span className="skill-label s2-label">{activeDef?.skills[1]?.name ?? ''}</span>
         <button
           className="action-btn attack"
           onPointerDown={(e) => {
@@ -351,6 +362,7 @@ export default function GameClient() {
             e.preventDefault();
             engineRef.current?.skill(0);
           }}
+          title={activeDef?.skills[0] ? `${activeDef.skills[0].name}: ${activeDef.skills[0].desc}` : ''}
         >
           S1
           <div className="cd-mask" style={{ ['--cd' as string]: `${cdPct(hud.skill1Cd, 6)}%` }} />
@@ -361,6 +373,7 @@ export default function GameClient() {
             e.preventDefault();
             engineRef.current?.skill(1);
           }}
+          title={activeDef?.skills[1] ? `${activeDef.skills[1].name}: ${activeDef.skills[1].desc}` : ''}
         >
           S2
           <div className="cd-mask" style={{ ['--cd' as string]: `${cdPct(hud.skill2Cd, 12)}%` }} />
@@ -410,8 +423,8 @@ export default function GameClient() {
                 <i style={{ width: `${hpPct}%` }} />
               </div>
               <div className="gch-slot-skills">
-                <span className={s1 > 0 ? 'cd' : ''}>{s1 > 0 ? s1 : 'S1'}</span>
-                <span className={s2 > 0 ? 'cd' : ''}>{s2 > 0 ? s2 : 'S2'}</span>
+                <span className={s1 > 0 ? 'cd' : ''} title={def.skills[0]?.name}>{s1 > 0 ? s1 : 'S1'}</span>
+                <span className={s2 > 0 ? 'cd' : ''} title={def.skills[1]?.name}>{s2 > 0 ? s2 : 'S2'}</span>
               </div>
               <div className="switch-burst">
                 <i style={{ width: `${h.burst}%` }} />
