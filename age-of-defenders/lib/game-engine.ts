@@ -151,12 +151,21 @@ interface Zone {
   tick: number;
 }
 
-const DODGE_CD = 1.6;
-const DODGE_IFRAME = 0.42;
+const DODGE_CD = 0.95; // dash más disponible para encadenar movimiento
+const DODGE_IFRAME = 0.34;
 const PERFECT_PARRY_WINDOW = 0.16;
 const RESPAWN_TIME = 16;
-const GRAVITY = 1250;
-const JUMP_VY = -540;
+const GRAVITY_UP = 1500; // subida firme
+const GRAVITY_DOWN = 2350; // caída más rápida que la subida (salto con peso)
+const MAX_FALL = 940;
+const JUMP_VY = -600;
+const JUMP_SQUAT = 0.07; // anticipación al despegar (se agacha antes de saltar)
+const DASH_T = 0.18; // dash explosivo y seco
+const DASH_V = 760; // impulso inicial del dash
+const TAP_WINDOW = 0.26; // doble toque direccional → dash
+const ACCEL_GROUND = 7.4; // aceleración con peso al arrancar
+const DECEL_GROUND = 15; // frenado seco al soltar la dirección
+const ACCEL_AIR = 4.6;
 
 export class GameEngine {
   private canvas: HTMLCanvasElement;
@@ -204,6 +213,10 @@ export class GameEngine {
   private hudT = 0;
   private ended = false;
   private cine: DescentCine | null = null;
+  /** Acciones diferidas al momento de IMPACTO del ataque (3 fases) */
+  private delayed: Array<{ t: number; fn: () => void }> = [];
+  /** Temporizador de efectos del dash (fantasmas + estela de viento) */
+  private dashFxT = 0;
   /** Rigs articulados por héroe (cabeza/torso/piernas) */
   private rigs = new Map<string, HeroRig>();
   /** Escala del backing store respecto a las coordenadas lógicas 960×540 */
@@ -304,6 +317,10 @@ export class GameEngine {
   }
 
   setJoystick(x: number, y: number): void {
+    // borde de entrada direccional: alimenta el dash por doble toque
+    if (Math.abs(x) > 0.55 && Math.abs(this.joystick.x) <= 0.55) {
+      this.tapDir(x > 0 ? 1 : -1);
+    }
     this.joystick.x = x;
     this.joystick.y = y;
     this.joystick.active = x !== 0 || y !== 0;
@@ -336,12 +353,61 @@ export class GameEngine {
     const hero = this.active();
     if (!hero.alive || this.blocked()) return;
     if (this.dodgeCdValue > 0) return;
+    // dirección: hacia donde apunte el joystick; sin entrada, retroceso evasivo
+    const back = !(this.joystick.active && Math.abs(this.joystick.x) > 0.25);
+    const dir: 1 | -1 = back ? ((hero.facing * -1) as 1 | -1) : ((Math.sign(this.joystick.x) || hero.facing) as 1 | -1);
+    this.startDash(hero, dir, !back);
     this.dodgeCdValue = DODGE_CD;
     hero.iframe = DODGE_IFRAME;
     hero.dodgeTime = 0;
     hero.flash = 0.4;
-    hero.vx = hero.facing * -320;
-    this.burstParticles(hero.x, hero.y - 30, 8, '#bfe8ff', 'spark');
+    this.burstParticles(hero.x, hero.y - 34, 8, '#bfe8ff', 'spark');
+  }
+
+  /** DASH explosivo (0.18s, impulso alto y frenado limpio). Cancela ataques. */
+  private startDash(hero: HeroRuntime, dir: 1 | -1, flipFacing = true): void {
+    hero.dashT = DASH_T;
+    hero.dashDir = dir;
+    if (flipFacing) hero.facing = dir;
+    // cancelación instantánea: dash/salto rompen el ataque y la recuperación
+    hero.attackAnim = 0;
+    hero.attackDur = 0.01;
+    hero.spin = 0;
+    hero.castT = Math.min(hero.castT, 0.08);
+    hero.jumpSquatT = 0;
+  }
+
+  /** Salto con anticipación: agacharse breve y despegar (cancela ataques). */
+  private doJump(hero: HeroRuntime, instant = false): void {
+    if (!hero.alive || !hero.grounded) return;
+    if (instant) {
+      hero.vy = JUMP_VY;
+      hero.grounded = false;
+      return;
+    }
+    if (hero.jumpSquatT > 0) return;
+    hero.jumpSquatT = JUMP_SQUAT;
+    hero.attackAnim = 0;
+    hero.attackDur = 0.01;
+    hero.spin = 0;
+    this.burstParticles(hero.x, hero.y - 6, 3, '#bfe8ff', 'spark');
+  }
+
+  /** Doble toque en una dirección → dash explosivo (estilo Grand Chase). */
+  tapDir(dir: 1 | -1): void {
+    const hero = this.active();
+    if (!hero.alive || this.blocked() || this.dodgeCdValue > 0) return;
+    if (hero.tapDir === dir && this.time - hero.tapT < TAP_WINDOW) {
+      hero.tapT = -1;
+      this.startDash(hero, dir, true);
+      this.dodgeCdValue = DODGE_CD;
+      hero.iframe = Math.max(hero.iframe, 0.16);
+      hero.flash = 0.35;
+      this.burstParticles(hero.x, hero.y - 34, 6, '#bfe8ff', 'spark');
+    } else {
+      hero.tapDir = dir;
+      hero.tapT = this.time;
+    }
   }
 
   /** Destello de Parry perfecto: aturde, recarga Burst y blinda al héroe. */
@@ -362,8 +428,7 @@ export class GameEngine {
   jump(): void {
     const hero = this.active();
     if (!hero.alive || !hero.grounded || this.blocked()) return;
-    hero.vy = JUMP_VY;
-    hero.grounded = false;
+    this.doJump(hero);
   }
 
   /** Bajar de una plataforma (atravesándola) */
@@ -846,29 +911,43 @@ export class GameEngine {
   }
 
   private performAttack(hero: HeroRuntime, manual: boolean): void {
-    hero.attackAnim = 0.32;
-    hero.cooldowns.attack = 1 / Math.max(0.4, hero.atkSpeed);
+    const arch = this.archetype(hero);
+    const cd = 1 / Math.max(0.4, hero.atkSpeed);
+    // duración de la animación en 3 fases: anticipación → impacto → recuperación
+    const dur = Math.min(0.42, cd * (arch === 'melee' ? 0.62 : 0.5));
+    hero.attackAnim = dur;
+    hero.attackT = 0;
+    hero.attackDur = dur;
+    hero.cooldowns.attack = cd;
     const atk = this.atkOf(hero);
     const dmgMult = manual ? 1 : 0.85;
     const target = this.nearestEnemy(hero.x, hero.y, hero.range * 1.35);
     if (target) hero.facing = target.x >= hero.x ? 1 : -1;
-    switch (this.archetype(hero)) {
-      case 'shooter':
-        this.attackShooter(hero, atk, dmgMult, target);
-        break;
-      case 'thrower':
-        this.attackThrower(hero, atk, dmgMult, target);
-        break;
-      case 'melee':
-        this.attackMelee(hero, atk, dmgMult);
-        break;
-      case 'artillery':
-        this.attackArtillery(hero, atk, dmgMult, target);
-        break;
-      case 'caster':
-        this.attackCaster(hero, atk, dmgMult, target);
-        break;
-    }
+    if (arch === 'melee') hero.attackKind = (hero.attackKind + 1) % 3; // combo encadenable
+    const strikeDelay = arch === 'melee' ? dur * 0.32 : arch === 'shooter' ? dur * 0.3 : dur * 0.38;
+    this.delayed.push({
+      t: strikeDelay,
+      fn: () => {
+        if (!hero.alive) return;
+        switch (arch) {
+          case 'shooter':
+            this.attackShooter(hero, atk, dmgMult, target);
+            break;
+          case 'thrower':
+            this.attackThrower(hero, atk, dmgMult, target);
+            break;
+          case 'melee':
+            this.attackMelee(hero, atk, dmgMult);
+            break;
+          case 'artillery':
+            this.attackArtillery(hero, atk, dmgMult, target);
+            break;
+          case 'caster':
+            this.attackCaster(hero, atk, dmgMult, target);
+            break;
+        }
+      },
+    });
   }
 
   /** Tiradores (Alise, Dhan, Nova): retroceso por disparo y proyectiles propios */
@@ -968,10 +1047,11 @@ export class GameEngine {
     }
     if (id === 'elian') {
       // corte amplio de espada de luz (dos arcos cruzados)
+      const slashY = hero.y - Math.round(handHeight(hero) * 0.92);
       for (const tilt of [0, Math.PI]) {
         this.particles.push({
-          x: hero.x + hero.facing * reach * 0.62, y: hero.y - 34 + tilt * 6,
-          vx: 0, vy: 0, life: 0.22, maxLife: 0.22, size: 36,
+          x: hero.x + hero.facing * reach * 0.62, y: slashY + tilt * 6,
+          vx: 0, vy: 0, life: 0.22, maxLife: 0.22, size: 40,
           color: ELEMENTS.light.color, gravity: 0, kind: 'slash',
           angle: (hero.facing === 1 ? 0 : Math.PI) + tilt,
         });
@@ -979,21 +1059,30 @@ export class GameEngine {
     } else if (id === 'seres') {
       // estocada de lanza: onda de luz u oscuridad alterna
       const waveEl: ElementId = hero.shotCycle % 2 === 0 ? 'light' : 'dark';
-      const wave = this.spawnProjectile(hero, hero.x + hero.facing * 30, hero.y - 40,
+      const wave = this.spawnProjectile(hero, hero.x + hero.facing * 30, hero.y - handHeight(hero),
         hero.facing * 430, 0, atk * dmgMult * 0.55, waveEl, ELEMENTS[waveEl].color, 2, false, 'wave');
       void wave;
       hero.shotCycle += 1;
       this.particles.push({
-        x: hero.x + hero.facing * reach * 0.7, y: hero.y - 40, vx: 0, vy: 0,
-        life: 0.2, maxLife: 0.2, size: 20, color, gravity: 0, kind: 'slash', angle: 0,
+        x: hero.x + hero.facing * reach * 0.7, y: hero.y - handHeight(hero), vx: 0, vy: 0,
+        life: 0.2, maxLife: 0.2, size: 22, color, gravity: 0, kind: 'slash', angle: 0,
       });
-      // imagen fantasma del impulso
-      this.pushGhost(hero);
     } else {
       this.particles.push({
-        x: hero.x + hero.facing * reach * 0.7, y: hero.y - 34, vx: 0, vy: 0,
-        life: 0.22, maxLife: 0.22, size: 26, color, gravity: 0, kind: 'slash',
+        x: hero.x + hero.facing * reach * 0.7, y: hero.y - Math.round(handHeight(hero) * 0.82), vx: 0, vy: 0,
+        life: 0.22, maxLife: 0.22, size: 28, color, gravity: 0, kind: 'slash',
         angle: hero.facing === 1 ? 0 : Math.PI,
+      });
+    }
+    // estela del arma rápida + silueta residual en cada golpe del combo
+    this.pushGhost(hero);
+    for (let i = 0; i < 2; i++) {
+      this.particles.push({
+        x: hero.x - hero.facing * (8 + i * 12),
+        y: hero.y - Math.round(handHeight(hero)) + 8 - i * 12,
+        vx: 0, vy: 0, life: 0.2, maxLife: 0.2, size: 12 + i * 6,
+        color: 'rgba(225,232,255,0.5)', gravity: 0, kind: 'slash',
+        angle: hero.facing === 1 ? 1.35 : Math.PI - 1.35,
       });
     }
     if (hitAny) this.onHeroHitLanded(hero);
@@ -1557,6 +1646,11 @@ export class GameEngine {
     // imágenes fantasma de la esquiva
     for (const g of this.ghosts) g.t += dt;
     this.ghosts = this.ghosts.filter((g) => g.t < 0.38);
+    // golpes diferidos: el daño y el arma golpean en la fase de IMPACTO
+    for (const d of this.delayed) d.t -= dt;
+    const due = this.delayed.filter((d) => d.t <= 0);
+    this.delayed = this.delayed.filter((d) => d.t > 0);
+    for (const d of due) d.fn();
     this.time += dt;
     if (this.comboT > 0) {
       this.comboT -= dt;
@@ -1695,7 +1789,8 @@ export class GameEngine {
       const prevY = h.y;
       const wasGrounded = h.grounded;
       if (!h.grounded) {
-        h.vy += GRAVITY * dt;
+        const g = h.vy < 0 ? GRAVITY_UP : GRAVITY_DOWN;
+        h.vy = Math.min(MAX_FALL, h.vy + g * dt);
         h.y += h.vy * dt;
         if (h.vy > 0) {
           for (let pi = -1; pi < PLATFORMS.length; pi++) {
@@ -1739,6 +1834,20 @@ export class GameEngine {
       }
       h.dropTimer = Math.max(0, h.dropTimer - dt);
       h.dodgeTime = h.dodgeTime >= 0 ? h.dodgeTime + dt : -1;
+      h.attackT += dt;
+      h.dashCd = Math.max(0, h.dashCd - dt);
+      // anticipación del salto: se planta un instante y despega con el impulso
+      if (h.jumpSquatT > 0) {
+        h.jumpSquatT = Math.max(0, h.jumpSquatT - dt);
+        h.vx *= Math.exp(-dt * 9);
+        if (h.jumpSquatT <= 0 && h.grounded) {
+          h.vy = JUMP_VY;
+          h.grounded = false;
+          this.burstParticles(h.x, h.y - 2, 4, 'rgba(220,212,240,0.85)', 'smoke');
+        }
+      }
+      // fase de zancada sincronizada con la velocidad real (rebote de carrera)
+      if (h.grounded && Math.abs(h.vx) > 24) h.runPhase += (Math.abs(h.vx) / 17) * dt;
 
       // estela elemental al correr / durante el aura del Burst
       h.trailT -= dt;
@@ -1770,10 +1879,10 @@ export class GameEngine {
         h.stepT = 0;
       }
       // fantasmas de velocidad al correr a fondo (sensación de agilidad)
-      if (h.grounded && Math.abs(h.vx) > 320) {
+      if (h.grounded && Math.abs(h.vx) > 230) {
         h.runGhostT -= dt;
         if (h.runGhostT <= 0) {
-          h.runGhostT = 0.085;
+          h.runGhostT = 0.075;
           this.pushGhost(h);
         }
       }
@@ -1783,6 +1892,25 @@ export class GameEngine {
         if (this.ghostT <= 0) {
           this.ghostT = 0.05;
           this.pushGhost(h);
+        }
+      }
+      // DASH: impulso explosivo con frenado limpio + fantasmas y ráfagas de viento
+      if (h.dashT > 0) {
+        h.dashT = Math.max(0, h.dashT - dt);
+        const p = 1 - h.dashT / DASH_T;
+        const s2 = Math.max(0, Math.min(1, (p - 0.55) / 0.45));
+        const brake = p < 0.55 ? 1 : 1 - s2 * s2 * (3 - 2 * s2);
+        h.vx = h.dashDir * DASH_V * brake;
+        this.dashFxT -= dt;
+        if (this.dashFxT <= 0) {
+          this.dashFxT = 0.04;
+          this.pushGhost(h);
+          this.particles.push({
+            x: h.x - h.dashDir * (10 + Math.random() * 20), y: h.y - 24 - Math.random() * 48,
+            vx: -h.dashDir * 70, vy: (Math.random() - 0.5) * 36,
+            life: 0.26, maxLife: 0.26, size: 5 + Math.random() * 6,
+            color: 'rgba(215,225,255,0.5)', gravity: 0, kind: 'smoke',
+          });
         }
       }
 
@@ -1817,8 +1945,7 @@ export class GameEngine {
         }
         // perseguir entre pisos: saltar si está arriba, bajar si está abajo
         if (dy < -42 && h.grounded && Math.abs(dx) < 160) {
-          h.vy = JUMP_VY;
-          h.grounded = false;
+          this.doJump(h, true);
         } else if (dy > 42 && h.grounded && h.onPlatform >= 0 && Math.abs(dx) < 120) {
           this.dropDown();
         }
@@ -1841,13 +1968,10 @@ export class GameEngine {
       }
     }
 
-    // eje vertical del joystick: arriba salta, abajo baja de la plataforma
+    // eje vertical del joystick: arriba salta (con anticipación), abajo baja
     if (jy < -0.55 && h.joyLatch !== 1) {
       h.joyLatch = 1;
-      if (h.grounded) {
-        h.vy = JUMP_VY;
-        h.grounded = false;
-      }
+      this.doJump(h);
     } else if (jy > 0.55 && h.joyLatch !== 2) {
       h.joyLatch = 2;
       this.dropDown();
@@ -1855,16 +1979,21 @@ export class GameEngine {
       h.joyLatch = 0;
     }
 
-    // aceleración suave: la velocidad se acerca al objetivo (sin saltos de cartón)
+    // durante el dash o la anticipación del salto el impulso manda; el control
+    // se retoma al terminar (encadenado fluido sin peleas de velocidades)
+    if (h.dashT > 0 || h.jumpSquatT > 0) {
+      h.x += h.vx * dt;
+      return;
+    }
+
+    // aceleración con peso al arrancar y frenado seco al soltar la dirección
     const nx = Math.abs(jx) > 0.12 ? Math.sign(jx) : 0;
     const targetVx = nx * speed;
-    const accel = h.grounded ? 1 - Math.exp(-dt * 9) : 1 - Math.exp(-dt * 4.5);
-    h.vx += (targetVx - h.vx) * accel;
+    const k = nx !== 0 ? (h.grounded ? ACCEL_GROUND : ACCEL_AIR) : h.grounded ? DECEL_GROUND : 2.6;
+    h.vx += (targetVx - h.vx) * (1 - Math.exp(-dt * k));
     if (nx === 0 && Math.abs(h.vx) < 5) h.vx = 0;
     h.x += h.vx * dt;
     if (Math.abs(nx) > 0.05) h.facing = nx > 0 ? 1 : -1;
-    // rebote de esquiva
-    if (h.iframe > DODGE_IFRAME * 0.4) h.x += h.vx * dt * 1.8;
   }
 
   /** Esquiva automática ante un golpe inminente (AUTO MOVE y aliados IA) */
@@ -1893,8 +2022,7 @@ export class GameEngine {
     let moving = false;
     const climb = (ex: number, ey: number) => {
       if (ey < -42 && h.grounded && Math.abs(ex) < 160) {
-        h.vy = JUMP_VY;
-        h.grounded = false;
+        this.doJump(h, true);
       } else if (ey > 42 && h.grounded && h.onPlatform >= 0 && Math.abs(ex) < 120) {
         this.dropDown();
       }
@@ -1993,7 +2121,7 @@ export class GameEngine {
       // física vertical: caer entre pisos (los terrestres no saltan)
       if (!e.flying) {
         if (e.falling) {
-          e.vy += GRAVITY * dt;
+          e.vy = Math.min(MAX_FALL, e.vy + GRAVITY_DOWN * dt);
           e.y += e.vy * dt;
           const land = floorYAt(e.x, e.y - e.vy * dt);
           if (land !== null && e.y >= land) {
@@ -2256,8 +2384,10 @@ export class GameEngine {
   private render(t: number): void {
     const ctx = this.ctx;
     const active = this.active();
-    const targetCam = Math.max(0, Math.min(WORLD_W - VIEW_W, active.x - VIEW_W * 0.42));
-    this.camX = lerp(this.camX, targetCam, 0.14);
+    // cámara con adelanto en la dirección del movimiento (protagonismo de la acción)
+    const lead = Math.max(-72, Math.min(72, active.vx * 0.26));
+    const targetCam = Math.max(0, Math.min(WORLD_W - VIEW_W, active.x - VIEW_W * 0.42 + lead));
+    this.camX = lerp(this.camX, targetCam, 0.12);
     const shakeX = this.shake > 0 ? (Math.random() - 0.5) * this.shake : 0;
     const shakeY = this.shake > 0 ? (Math.random() - 0.5) * this.shake : 0;
 

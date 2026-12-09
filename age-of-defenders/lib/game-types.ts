@@ -70,6 +70,26 @@ export interface HeroRuntime {
   stepSide: 1 | -1;
   /** Temporizador de fantasma al correr a toda velocidad */
   runGhostT: number;
+  /** Fase del ciclo de zancada (avanza con la velocidad real: rebote de carrera) */
+  runPhase: number;
+  /** Tiempo restante de DASH (0.18s explosivo) */
+  dashT: number;
+  /** Dirección del dash (+1 frente, -1 retroceso) */
+  dashDir: 1 | -1;
+  /** Enfriamiento del dash */
+  dashCd: number;
+  /** Anticipación al despegar (agacharse breve antes del salto) */
+  jumpSquatT: number;
+  /** Fase del ataque actual en 3 tiempos (0..1): anticipación/impacto/recuperación */
+  attackT: number;
+  /** Duración total del ataque actual */
+  attackDur: number;
+  /** Variante del golpe en cadena (combo de melé: horizontal → invertido → cargado) */
+  attackKind: number;
+  /** Última dirección tocada para el dash por doble toque */
+  tapDir: number;
+  /** Momento del último toque direccional */
+  tapT: number;
 }
 
 export interface EnemyRuntime {
@@ -237,6 +257,9 @@ export function makeHero(def: HeroDef, palette: Palette, x: number, y: number): 
     onPlatform: -1, dropTimer: 0, joyLatch: 0,
     landT: 1, castT: 0, auraT: 0, spin: 0, recoil: 0, shotCycle: 0, trailT: 0,
     stepT: 0, stepSide: 1, runGhostT: 0,
+    runPhase: 0, dashT: 0, dashDir: 1, dashCd: 0,
+    jumpSquatT: 0, attackT: 1, attackDur: 1, attackKind: 0,
+    tapDir: 0, tapT: -1,
   };
   recalcHero(hero);
   return hero;

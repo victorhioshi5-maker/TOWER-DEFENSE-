@@ -174,6 +174,9 @@ export default function GameClient() {
       keys.add(key);
       syncJoystick();
       if (e.repeat) return;
+      // doble toque de dirección = dash explosivo (estilo Grand Chase)
+      if (key === 'a' || key === 'arrowleft') engine.tapDir(-1);
+      else if (key === 'd' || key === 'arrowright') engine.tapDir(1);
       if (key === 'j') engine.attack();
       else if (key === 'k') engine.dodge();
       else if (key === 'l') engine.jump();

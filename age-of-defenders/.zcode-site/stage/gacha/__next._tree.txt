@@ -1,4 +1,4 @@
-:HL["/_next/static/chunks/1510vrdtafa3i.css","style"]
+:HL["/_next/static/chunks/1l_pxk9663ww_.css","style"]
 2:[["children",{"s":"__PAGE__","h":160}]]
 1:[["children",{"s":"gacha","h":96,"c":"$Q2"}]]
-0:{"b":"GTZ3vLaHeWEtvp5gbCRPS","t":{"t":{"s":"","h":80,"c":"$Q1"}}}
+0:{"b":"83KKyXKSSih2DDOQc2At2","t":{"t":{"s":"","h":80,"c":"$Q1"}}}

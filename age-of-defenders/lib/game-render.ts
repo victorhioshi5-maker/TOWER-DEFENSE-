@@ -292,18 +292,18 @@ function drawShadow(ctx: CanvasRenderingContext2D, x: number, y: number, w: numb
 // Héroes: arte IA de cuerpo entero con animación de combate
 // ---------------------------------------------------------------------------
 
-const HERO_BODY_H = 126;
+const HERO_BODY_H = 168; // +33% de presencia en escena (antes 126): se aprecian extremidades y armas
 
-/** Altura de las manos/arma sobre los pies: de aquí salen los disparos
- *  (antes salían de las rodillas: “dispara hasta por las rodillas”). */
+/** Altura de las manos/arma sobre los pies: el ancla real del disparo.
+ *  Alineada con la pose dibujada (hombro a ~0.75H, mano extendida). */
 export function handHeight(hero: HeroRuntime): number {
   const id = hero.def.id;
-  if (id === 'yuri') return Math.round(HERO_BODY_H * 0.62); // lanzagranadas al hombro
-  if (id === 'nova') return Math.round(HERO_BODY_H * 0.58); // rifle apoyado
-  if (id === 'aria' || id === 'alucia') return Math.round(HERO_BODY_H * 0.66); // lanzar sobre la cabeza
-  if (id === 'lucia' || id === 'jauren' || id === 'mercireless') return Math.round(HERO_BODY_H * 0.7); // grimorio flotante
-  if (id === 'erian' || id === 'elian' || id === 'seres') return Math.round(HERO_BODY_H * 0.48); // puños/lanza
-  return Math.round(HERO_BODY_H * 0.55); // pistolas
+  if (id === 'yuri') return Math.round(HERO_BODY_H * 0.74); // lanzagranadas al hombro
+  if (id === 'nova') return Math.round(HERO_BODY_H * 0.71); // rifle apoyado
+  if (id === 'aria' || id === 'alucia') return Math.round(HERO_BODY_H * 0.76); // lanzar sobre la cabeza
+  if (id === 'lucia' || id === 'jauren' || id === 'mercireless') return Math.round(HERO_BODY_H * 0.68); // grimorio flotante
+  if (id === 'erian' || id === 'elian' || id === 'seres') return Math.round(HERO_BODY_H * 0.52); // puños/lanza
+  return Math.round(HERO_BODY_H * 0.7); // pistolas a la altura de la mano extendida
 }
 
 /** Imagen fantasma de la esquiva / impulso (estela del ESQ) */
@@ -479,10 +479,152 @@ function heroArchetype(id: string): 'shooter' | 'thrower' | 'melee' | 'artillery
   }
 }
 
+// ---------------------------------------------------------------------------
+// ESQUELETO PROCEDURAL v2 (action-RPG): pelvis con rebote de zancada, torso con
+// inclinación dinámica (hasta 30-40°), piernas de DOS HUESOS resueltas por IK
+// (rodilla real: la tira de imagen se curva sobre la poligonal cadera→rodilla→pie),
+// brazos con arma en diagonal y cabeza con seguimiento rígido del torso.
+// Unidades = px del arte original (escala = HERO_BODY_H / rig.scale).
+// ---------------------------------------------------------------------------
+
+interface Vec2 { x: number; y: number }
+
+interface RigSkeleton {
+  pelvis: Vec2;
+  neck: Vec2;
+  shA: Vec2;
+  shB: Vec2;
+  hipA: Vec2;
+  hipB: Vec2;
+  legLenA: number;
+  legLenB: number;
+  legSrcA: number;
+  legSrcB: number;
+}
+
+const skeletonCache = new WeakMap<HeroRig, RigSkeleton>();
+
+function rigSkeleton(rig: HeroRig): RigSkeleton {
+  let sk = skeletonCache.get(rig);
+  if (sk) return sk;
+  const piv = (p: RigPart): Vec2 => ({ x: p.dx + p.px, y: p.dy + p.py });
+  const torso = piv(rig.parts.torso);
+  const legA = rig.parts.legA;
+  const legB = rig.parts.legB;
+  sk = {
+    pelvis: torso,
+    neck: piv(rig.parts.head),
+    shA: rig.parts.armA ? piv(rig.parts.armA) : { x: torso.x - 70, y: torso.y - 290 },
+    shB: rig.parts.armB ? piv(rig.parts.armB) : { x: torso.x + 70, y: torso.y - 290 },
+    hipA: piv(legA),
+    hipB: piv(legB),
+    legLenA: legA.img.height - legA.py,
+    legLenB: legB.img.height - legB.py,
+    legSrcA: legA.py,
+    legSrcB: legB.py,
+  };
+  skeletonCache.set(rig, sk);
+  return sk;
+}
+
+const BEND_SLICES = 12;
+
+/** Pierna de 2 huesos: resuelve la rodilla por IK y curva la tira de imagen a
+ *  lo largo de una BÉZIER cadera→rodilla→pie (flexión suave y continua). */
+function drawLegIK(
+  ctx: CanvasRenderingContext2D,
+  part: RigPart,
+  srcY: number,
+  legLen: number,
+  hx: number,
+  hy: number,
+  fx: number,
+  fy: number,
+  bendDir: number,
+  flash: number
+): void {
+  const img = part.img;
+  // los dos huesos suman EXACTAMENTE la longitud del arte: así la pierna recta
+  // tilea sin huecos (al doblar, el arco se acorta y las bandas solapan)
+  const srcH0 = img.height - srcY;
+  const L1 = srcH0 * 0.5;
+  const L2 = srcH0 * 0.5;
+  void legLen;
+  let dx = fx - hx;
+  let dy = fy - hy;
+  let d = Math.hypot(dx, dy);
+  const minD = 16;
+  const maxD = L1 + L2 - 1.5;
+  if (d < minD) {
+    const k = minD / (d || 1);
+    dx *= k; dy *= k; d = minD;
+  } else if (d > maxD) {
+    const k = maxD / (d || 1);
+    dx *= k; dy *= k; d = maxD;
+  }
+  const base = Math.atan2(dy, dx);
+  const cosA = Math.min(1, Math.max(-1, (L1 * L1 + d * d - L2 * L2) / (2 * L1 * d)));
+  const a = Math.acos(cosA) * bendDir;
+  const kx = hx + Math.cos(base + a) * L1;
+  const ky = hy + Math.sin(base + a) * L1;
+
+  // Bézier cuadrática por la rodilla: curva continua, sin acodo visual
+  const SAMPLES = 26;
+  const lens: number[] = [0];
+  let pxPrev = hx;
+  let pyPrev = hy;
+  for (let i = 1; i <= SAMPLES; i++) {
+    const u = i / SAMPLES;
+    const v = 1 - u;
+    const bx = v * v * hx + 2 * v * u * kx + u * u * fx;
+    const by = v * v * hy + 2 * v * u * ky + u * u * fy;
+    lens.push(lens[i - 1] + Math.hypot(bx - pxPrev, by - pyPrev));
+    pxPrev = bx;
+    pyPrev = by;
+  }
+  const total = lens[SAMPLES];
+  const w = img.width;
+  const bandH = srcH0 / BEND_SLICES;
+  for (let i = 0; i < BEND_SLICES; i++) {
+    const s = ((i + 0.5) / BEND_SLICES) * total;
+    let idx = 1;
+    while (idx < SAMPLES && lens[idx] < s) idx++;
+    const u0 = (idx - 1) / SAMPLES;
+    const f = (s - lens[idx - 1]) / Math.max(0.0001, lens[idx] - lens[idx - 1]);
+    const u = Math.min(1, u0 + (f / SAMPLES));
+    const v = 1 - u;
+    const bx = v * v * hx + 2 * v * u * kx + u * u * fx;
+    const by = v * v * hy + 2 * v * u * ky + u * u * fy;
+    const tx = 2 * v * (kx - hx) + 2 * u * (fx - kx);
+    const ty = 2 * v * (ky - hy) + 2 * u * (fy - ky);
+    const ang = Math.atan2(ty, tx);
+    // franja fuente con solape para que no se abran huecos al doblar
+    const sy = srcY + i * bandH - 0.7;
+    const sh = bandH + 2.4;
+    ctx.save();
+    ctx.translate(bx, by);
+    ctx.rotate(ang - Math.PI / 2); // el arte vertical (pie abajo) = tangente +π/2
+    if (flash > 0) {
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = flash;
+    }
+    ctx.drawImage(img, 0, sy, w, sh, -part.px, -sh * 0.5, w, sh);
+    ctx.restore();
+  }
+}
+
+function rotV(v: Vec2, ox: number, oy: number, a: number): Vec2 {
+  const dx = v.x - ox;
+  const dy = v.y - oy;
+  const c = Math.cos(a);
+  const n = Math.sin(a);
+  return { x: ox + dx * c - dy * n, y: oy + dx * n + dy * c };
+}
+
 /**
- * Animación esquelética procedural (paper-doll): las piernas alternan zancadas
- * reales, el torso se inclina y retuerce al atacar, la cabeza sigue con retardo.
- * Se llama ya dentro de translate(pies) + scale(facing,1); unidades = px del arte.
+ * Motor de poses: cada estado del héroe define objetivos de pie (IK), ángulos de
+ * cadera/pelvis, inclinación de torso, brazos con arma y cabeza. Se llama ya
+ * dentro de translate(pies) + scale(facing,1); unidades = px del arte.
  */
 function drawRigged(
   ctx: CanvasRenderingContext2D,
@@ -492,137 +634,139 @@ function drawRigged(
   flash = 0
 ): void {
   const s = HERO_BODY_H / rig.scale;
-  const speedRatio = Math.min(1, Math.abs(hero.vx) / 320);
+  const sk = rigSkeleton(rig);
   const inAir = !hero.grounded;
-  const attack = Math.max(0, hero.attackAnim);
-  const lunging = attack > 0 ? Math.sin(Math.min(1, attack / 0.32) * Math.PI) : 0;
-
-  ctx.save();
-  ctx.scale(s, s);
-  // squash al aterrizar y estirón en el aire (anclado a los pies)
-  if (hero.landT < 0.18) ctx.scale(1, 1 - 0.15 * Math.sin((hero.landT / 0.18) * Math.PI));
-  else if (inAir) ctx.scale(1, 1 + Math.min(0.09, Math.abs(hero.vy) * 0.00022));
-
-  const moving = speedRatio > 0.06 && !inAir;
-  const phase = hero.anim * (8 + speedRatio * 6.5);
-  const swing = moving
-    ? Math.sin(phase) * 0.36 * (0.35 + 0.65 * speedRatio)
-    : inAir ? 0 : Math.sin(t * 1.6 + hero.anim * 1.7) * 0.025;
-  const liftA = moving ? Math.max(0, Math.sin(phase)) * 7 * speedRatio : 0;
-  const liftB = moving ? Math.max(0, -Math.sin(phase)) * 7 * speedRatio : 0;
-  let legARot = -swing;
-  let legBRot = swing;
-  if (inAir) {
-    legARot = -0.34;
-    legBRot = 0.52;
-  }
-
-  const fwd = Math.max(-0.6, Math.min(1, (hero.vx * hero.facing) / 320));
-  let torsoRot = fwd * 0.10;
-  let torsoDx = 0;
-  const torsoLift = moving
-    ? -Math.abs(Math.sin(phase)) * 4 * (0.4 + speedRatio)
-    : Math.sin(t * 2.0 + hero.anim) * 1.5; // respiración en reposo
-
-  // --- poses de ataque por arquetipo ---
+  const dashOn = hero.dashT > 0;
+  const maxV = Math.max(120, hero.speed * (hero.auraT > 0 ? 1.3 : 1) * (hero.buffTime > 0 ? hero.buffMult : 1));
+  const speedRatio = Math.min(1, Math.abs(hero.vx) / maxV);
+  const moving = speedRatio > 0.08 && !inAir && !dashOn;
+  const phase = hero.runPhase;
+  const attackDur = hero.attackDur > 0.01 ? hero.attackDur : 0.32;
+  const attackLeft = Math.max(0, hero.attackAnim);
+  const q = 1 - Math.min(1, attackLeft / attackDur); // 0 → 1 dentro del ataque
   const arch = heroArchetype(hero.def.id);
-  const shooting = hero.attackAnim > 0 && (arch === 'shooter' || arch === 'artillery');
-  if (lunging > 0) {
-    // melé: torsión hacia adelante + zancada delantera
-    torsoRot += 0.26 * lunging;
-    torsoDx += 10 * lunging;
-    legARot += -0.18 * lunging;
-  }
+
+  // ---- raíz (pelvis): rebote de zancada, respiración, flexiones ----
+  let rootDy = 0;
+  if (dashOn) rootDy += 16; // cuerpo agachado en el impulso
+  else if (moving) rootDy += Math.abs(Math.sin(phase)) * 7 * (0.35 + 0.65 * speedRatio);
+  else if (!inAir) rootDy += Math.sin(t * 2.1 + hero.anim) * 2.4; // respiración en guardia
+  if (hero.jumpSquatT > 0) rootDy += 30 * (1 - hero.jumpSquatT / 0.07); // anticipación del salto
+  if (!inAir && hero.landT < 0.16) rootDy += 26 * Math.sin((hero.landT / 0.16) * Math.PI); // amortiguación al aterrizar
+
+  // ---- torso: inclinación dinámica (carrera ~24°, dash 30-37°) ----
+  const fwd = Math.max(-1, Math.min(1, (hero.vx * hero.facing) / maxV));
+  let torsoRot = 0.06; // guardia activa
+  if (moving) torsoRot += fwd * (0.16 + 0.26 * speedRatio);
+  if (dashOn) torsoRot += 0.30 + 0.22 * (hero.dashT / 0.18);
+  if (inAir) torsoRot += Math.max(-0.18, Math.min(0.24, hero.vy * 0.00042));
+  if (hero.jumpSquatT > 0) torsoRot -= 0.10 * (1 - hero.jumpSquatT / 0.07);
+  if (!inAir && hero.landT < 0.16) torsoRot += 0.14 * Math.sin((hero.landT / 0.16) * Math.PI);
+  let torsoDx = 0;
   if (hero.recoil > 0) {
-    // tirador/artillera: retroceso del torso
-    torsoRot += -hero.recoil * 1.15;
-    torsoDx += -hero.recoil * 14;
+    torsoRot -= hero.recoil * 1.0;
+    torsoDx -= hero.recoil * 12;
   }
-  if (shooting && hero.recoil <= 0) {
-    // sostener el arma en alto mientras dispara (pose de tiro firme)
-    torsoRot += 0.05;
+  if (hero.castT > 0) torsoRot -= 0.12 * Math.sin(Math.min(1, 1 - hero.castT / 0.55) * Math.PI);
+  const swingAtk = (arch === 'melee' || arch === 'thrower') && attackLeft > 0 && hero.spin <= 0;
+  if (swingAtk) {
+    // anticipación (carga atrás) → impacto (flagelo) → recuperación
+    if (q < 0.32) torsoRot -= 0.14 * easeOutCubic(q / 0.32);
+    else if (q < 0.58) torsoRot += 0.34 * easeOutCubic((q - 0.32) / 0.26);
+    else torsoRot += 0.34 * (1 - (q - 0.58) / 0.42);
+  } else if ((arch === 'shooter' || arch === 'artillery') && q < 0.35 && attackLeft > 0) {
+    torsoRot -= 0.07 * (q / 0.35); // micro-anticipación del gatillo
+  }
+
+  // ---- piernas: objetivos del pie por estado (la rodilla sale por IK) ----
+  const hyA = sk.hipA.y + rootDy;
+  void hyA;
+  const hyB = sk.hipB.y + rootDy;
+  void hyB;
+  let fxA = sk.hipA.x * 0.94;
+  let fyA = 0;
+  let fxB = sk.hipB.x * 0.94;
+  let fyB = 0;
+  if (dashOn) {
+    // zancada explosiva: delantera extendida al frente, trasera empuja recogida
+    fxA = sk.hipA.x * 0.4 + 108;
+    fyA = -6;
+    fxB = sk.hipB.x * 0.5 - 52;
+    fyB = -86;
+  } else if (inAir) {
+    if (hero.vy < 0) {
+      fxA = sk.hipA.x + 44; fyA = -78; // subida: piernas recogidas
+      fxB = sk.hipB.x - 30; fyB = -46;
+    } else {
+      fxA = sk.hipA.x + 58; fyA = -26; // caída: prepara el contacto
+      fxB = sk.hipB.x - 42; fyB = -72;
+    }
+  } else if (moving) {
+    // ciclo de zancada: la punta del pie dibuja una elipse; aterriza al frente
+    const amp = 42 + 68 * speedRatio;
+    const lift = 10 + 26 * speedRatio;
+    fxA = sk.hipA.x * 0.9 + Math.sin(phase) * amp;
+    fyA = -Math.max(0, Math.cos(phase)) * lift;
+    fxB = sk.hipB.x * 0.9 - Math.sin(phase) * amp;
+    fyB = -Math.max(0, -Math.cos(phase)) * lift;
+  }
+
+  // ---- hombros y cuello siguen al torso (rotación alrededor de la pelvis) ----
+  const pelvis: Vec2 = { x: sk.pelvis.x, y: sk.pelvis.y + rootDy };
+  const neckW = rotV(sk.neck, pelvis.x, pelvis.y, torsoRot);
+  const shAW = rotV(sk.shA, pelvis.x, pelvis.y, torsoRot);
+  const shBW = rotV(sk.shB, pelvis.x, pelvis.y, torsoRot);
+
+  // ---- brazos: arma en guardia / diagonal de carrera / fases de ataque ----
+  const sw = Math.sin(phase);
+  let armARot = 0.10 + Math.sin(t * 1.7 + hero.anim) * 0.03;
+  let armBRot = -0.12 + Math.sin(t * 1.7 + hero.anim + 0.9) * 0.03;
+  if (moving) {
+    // arma cargada atrás en diagonal (~45°) con la mano dominante; la libre equilibra
+    armBRot = -0.5 - 0.18 * sw * speedRatio;
+    armARot = 0.34 * sw * speedRatio + 0.05;
+  } else if (inAir) {
+    armARot = hero.vy < 0 ? 0.42 : 0.1;
+    armBRot = hero.vy < 0 ? -0.9 : -0.5;
+  }
+  if (dashOn) {
+    armARot = 0.62; // brazos recogidos atrás durante el impulso
+    armBRot = 0.30;
+  }
+  const aiming = (arch === 'shooter' || arch === 'artillery') && attackLeft > 0;
+  if (aiming) {
+    const gunBase = arch === 'artillery' ? -1.02 : -1.3;
+    armBRot = gunBase + hero.recoil * 0.55;
+    armARot = arch === 'artillery' ? -0.7 : -0.45;
+  } else if (swingAtk) {
+    // cada golpe del combo con dirección propia (horizontal → invertido → cargado)
+    const kind = hero.attackKind % 3;
+    const startA = kind === 1 ? -1.15 : kind === 2 ? 0.85 : 1.05;
+    const endA = kind === 1 ? 0.8 : kind === 2 ? -1.15 : -1.5;
+    if (q < 0.32) armBRot += easeOutCubic(q / 0.32) * (startA - armBRot);
+    else if (q < 0.58) armBRot = startA + easeOutCubic((q - 0.32) / 0.26) * (endA - startA);
+    else armBRot = endA + ((q - 0.58) / 0.42) * (0.1 - endA);
+    armARot += Math.sin(Math.min(1, q) * Math.PI) * 0.24;
   }
   if (hero.spin > 0) {
-    // arrojadizo: armado hacia atrás y látigo hacia adelante (sin giro completo)
-    const q = 1 - Math.min(1, hero.spin / 0.28);
-    const whip = q < 0.45 ? -0.48 * (q / 0.45) : -0.48 + 0.9 * easeOutCubic((q - 0.45) / 0.55);
-    torsoRot += whip;
-    torsoDx += whip * 15;
+    // arrojadizo: armado atrás → látigo hacia adelante
+    const q2 = 1 - hero.spin / 0.28;
+    const whip = q2 < 0.4 ? (q2 / 0.4) * 1.1 : 1.1 + easeOutCubic((q2 - 0.4) / 0.6) * -2.45;
+    armBRot = whip;
+    armARot += Math.sin(q2 * Math.PI) * 0.28;
   }
   if (hero.castT > 0) {
-    // invocador: arqueo hacia atrás al conjurar
-    const cp = Math.min(1, 1 - hero.castT / 0.55);
-    torsoRot += -0.13 * Math.sin(cp * Math.PI);
+    // conjuro: ambos brazos se alzan
+    const raise = Math.sin(Math.min(1, 1 - hero.castT / 0.55) * Math.PI);
+    armBRot -= raise * 1.0;
+    armARot -= raise * 0.8;
   }
+  const headBob = moving ? Math.sin(phase - 0.9) * 0.05 * speedRatio : Math.sin(t * 1.3 + hero.anim) * 0.03;
+  const headRot = torsoRot * 0.72 + headBob;
 
-  const headRot =
-    torsoRot +
-    (moving ? Math.sin(phase - 0.9) * 0.05 * speedRatio : Math.sin(t * 1.3 + hero.anim) * 0.03);
-
-  // ---- brazos articulados (tiras laterales con pivote de hombro) ----
-  const armScale = (sw: number) => Math.min(1.15, Math.max(0.25, sw / 0.3));
-  const scA = armScale(rig.swA);
-  const scB = armScale(rig.swB);
-  const lerp = (a: number, b: number, u: number) => a + (b - a) * Math.min(1, Math.max(0, u));
-  let armARot = 0;
-  let armBRot = 0;
-  // pose base de arma en mano mientras dura el disparo (arma hacia adelante)
-  const aiming = shooting || (arch === 'thrower' && hero.spin > 0);
-  if (rig.parts.armA || rig.parts.armB) {
-    if (aiming) {
-      // tirador/artillera: brazo del arma firme hacia adelante (horizontal)
-      const gunBase = arch === 'artillery' ? -1.02 : -1.3;
-      armBRot = gunBase + hero.recoil * 0.5;
-      armARot = arch === 'artillery' ? -0.7 : -0.45; // brazo de apoyo
-    } else if (moving) {
-      // carrera: brazos en fase opuesta a las piernas del mismo lado
-      armARot = swing * (rig.swA / 0.36);
-      armBRot = -swing * (rig.swB / 0.36);
-    } else if (!inAir) {
-      // idle: balanceo sutil desincronizado
-      armARot = Math.sin(t * 1.7 + hero.anim) * 0.03 * (rig.swA / 0.35);
-      armBRot = -Math.sin(t * 1.7 + hero.anim) * 0.03 * (rig.swB / 0.35);
-    }
-    if (inAir) {
-      // salto: brazos hacia arriba
-      armARot -= 0.3 * scA;
-      armBRot -= 0.5 * scB;
-    }
-    const q = attack > 0 ? 1 - attack / 0.32 : 1;
-    if (lunging > 0) {
-      // melé: armado hacia atrás → barrido de golpe → recuperación
-      if (q < 0.3) armBRot += lerp(0, 0.85, q / 0.3) * scB;
-      else if (q < 0.55) armBRot += lerp(0.85, -1.15, easeOutCubic((q - 0.3) / 0.25)) * scB;
-      else armBRot += lerp(-1.15, 0, (q - 0.55) / 0.45) * scB;
-      armARot += Math.sin(Math.min(1, q) * Math.PI) * 0.22 * scA;
-    }
-    if (arch === 'shooter') {
-      // tirador: patada del arma hacia arriba con el retroceso
-      armBRot += hero.recoil * 0.7 * scB;
-    }
-    if (hero.spin > 0) {
-      // arrojadizo: armado atrás → látigo hacia adelante
-      const q2 = 1 - hero.spin / 0.28;
-      const whip = q2 < 0.4 ? lerp(0, 1.1, q2 / 0.4) : lerp(1.1, -1.35, easeOutCubic((q2 - 0.4) / 0.6));
-      armBRot += whip * scB;
-      armARot += Math.sin(q2 * Math.PI) * 0.28 * scA;
-    }
-    if (arch === 'artillery' && hero.recoil > 0) {
-      armBRot += hero.recoil * 1.4 * scB;
-    }
-    if (hero.castT > 0) {
-      // conjuro: ambos brazos se alzan hacia adelante-arriba
-      const cp = Math.min(1, 1 - hero.castT / 0.55);
-      const raise = Math.sin(cp * Math.PI);
-      armBRot -= raise * 1.05 * scB;
-      armARot -= raise * 0.8 * scA;
-    }
-  }
-
-  const drawPart = (part: RigPart, rot: number, lift = 0, dxShift = 0, liftAll = 0) => {
+  const drawPartAt = (part: RigPart, rot: number, wx: number, wy: number) => {
     ctx.save();
-    ctx.translate(part.dx + dxShift, part.dy + lift + liftAll);
-    ctx.translate(part.px, part.py);
+    ctx.translate(wx, wy);
     ctx.rotate(rot);
     if (flash > 0) {
       ctx.globalCompositeOperation = 'lighter';
@@ -632,14 +776,21 @@ function drawRigged(
     ctx.restore();
   };
 
-  // orden: brazo trasero (fondo), piernas, torso (encima de caderas),
-  // brazo delantero (arma) y cabeza siguiendo rígidamente al torso
-  if (rig.parts.armA) drawPart(rig.parts.armA, armARot);
-  drawPart(rig.parts.legB, legBRot, liftB);
-  drawPart(rig.parts.legA, legARot, liftA);
-  drawPart(rig.parts.torso, torsoRot, 0, torsoDx, torsoLift);
-  if (rig.parts.armB) drawPart(rig.parts.armB, armBRot);
-  drawPart(rig.parts.head, headRot, 0, torsoDx + Math.sin(torsoRot) * rig.neckR, torsoLift);
+  ctx.save();
+  ctx.scale(s, s);
+  // squash al aterrizar y estirón en el aire (anclado a los pies)
+  if (!inAir && hero.landT < 0.18) ctx.scale(1, 1 - 0.13 * Math.sin((hero.landT / 0.18) * Math.PI));
+  else if (inAir) ctx.scale(1, 1 + Math.min(0.09, Math.abs(hero.vy) * 0.00022));
+
+  const bendDir = -1; // rodilla hacia adelante
+  // orden: brazo trasero (fondo), pierna trasera, pierna delantera, torso,
+  // brazo del arma y cabeza siguiendo al torso
+  if (rig.parts.armA) drawPartAt(rig.parts.armA, torsoRot + armARot, shAW.x, shAW.y);
+  drawLegIK(ctx, rig.parts.legB, sk.legSrcB, sk.legLenB, sk.hipB.x, sk.hipB.y + rootDy, fxB, fyB, bendDir, flash);
+  drawLegIK(ctx, rig.parts.legA, sk.legSrcA, sk.legLenA, sk.hipA.x, sk.hipA.y + rootDy, fxA, fyA, bendDir, flash);
+  drawPartAt(rig.parts.torso, torsoRot, pelvis.x + torsoDx, pelvis.y);
+  if (rig.parts.armB) drawPartAt(rig.parts.armB, torsoRot + armBRot, shBW.x + torsoDx * 0.5, shBW.y);
+  drawPartAt(rig.parts.head, headRot, neckW.x + torsoDx, neckW.y);
 
   ctx.restore();
 }
@@ -664,7 +815,7 @@ export function drawHeroSprite(
 
   // sombra que acompaña la zancada (se encoge con la pisada)
   const stride = rig ? Math.abs(Math.sin(hero.anim * (8 + Math.min(1, Math.abs(hero.vx) / 320) * 6.5))) : 0;
-  drawShadow(ctx, hero.x, hero.y, 24 - (rig && running ? stride * 3 : 0), hero.grounded ? 0.34 : 0.16);
+  drawShadow(ctx, hero.x, hero.y, 31 - (rig && running ? stride * 4 : 0), hero.grounded ? 0.34 : 0.16);
 
   ctx.save();
   ctx.translate(hero.x, hero.y + (inAir ? 0 : bob) - castLift);

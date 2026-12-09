@@ -1055,10 +1055,10 @@ p {
 
 .action-cluster {
   position: absolute;
-  right: max(10px, env(safe-area-inset-right));
-  bottom: calc(12px + env(safe-area-inset-bottom));
-  width: 164px;
-  height: 172px;
+  right: max(8px, env(safe-area-inset-right));
+  bottom: calc(10px + env(safe-area-inset-bottom));
+  width: 146px;
+  height: 160px;
   z-index: 6;
 }
 
@@ -1078,73 +1078,79 @@ p {
 .skill-label.s1-label { bottom: 108px; }
 .skill-label.s2-label { bottom: 146px; color: rgba(255, 224, 138, 0.9); }
 
+/* botones compactos y semitransparentes: la acción es la protagonista */
 .action-btn {
   position: absolute;
   border-radius: 50%;
   display: grid;
   place-items: center;
   font-weight: 900;
-  font-size: 10px;
+  font-size: 9px;
   letter-spacing: 0.04em;
   color: #fff;
-  border: 1px solid rgba(255, 255, 255, 0.25);
-  background: radial-gradient(circle at 35% 30%, rgba(255, 255, 255, 0.25), rgba(40, 24, 64, 0.72) 60%);
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45), inset 0 1px 4px rgba(255, 255, 255, 0.2);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: radial-gradient(circle at 35% 30%, rgba(255, 255, 255, 0.18), rgba(40, 24, 64, 0.5) 60%);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35), inset 0 1px 4px rgba(255, 255, 255, 0.14);
   backdrop-filter: blur(2px);
   touch-action: none;
-  opacity: 0.92;
+  opacity: 0.58;
+  transition: opacity 0.15s;
 }
+
+.action-btn:hover, .action-btn:active { opacity: 0.9; }
 
 .action-btn:active { transform: scale(0.94); }
 
 .action-btn.attack {
-  width: 64px;
-  height: 64px;
+  width: 54px;
+  height: 54px;
   right: 4px;
   bottom: 4px;
-  font-size: 12px;
-  background: radial-gradient(circle at 35% 30%, #ffd9ea, #ff4d8a 55%, #7a1f3d);
-  border-color: rgba(255, 255, 255, 0.45);
+  font-size: 11px;
+  background: radial-gradient(circle at 35% 30%, rgba(255, 217, 234, 0.85), rgba(255, 77, 138, 0.62) 55%, rgba(122, 31, 61, 0.72));
+  border-color: rgba(255, 255, 255, 0.4);
+  opacity: 0.72;
 }
 
 .action-btn.dodge {
-  width: 44px;
-  height: 44px;
-  right: 78px;
-  bottom: 14px;
+  width: 38px;
+  height: 38px;
+  right: 66px;
+  bottom: 12px;
 }
 
 .action-btn.skill1 {
-  width: 46px;
-  height: 46px;
-  right: 74px;
-  bottom: 70px;
-  background: radial-gradient(circle at 35% 30%, #d8fbff, #2a9fd8 60%, #123a5c);
+  width: 40px;
+  height: 40px;
+  right: 62px;
+  bottom: 62px;
+  background: radial-gradient(circle at 35% 30%, rgba(216, 251, 255, 0.8), rgba(42, 159, 216, 0.55) 60%, rgba(18, 58, 92, 0.66));
 }
 
 .action-btn.skill2 {
-  width: 44px;
-  height: 44px;
-  right: 16px;
-  bottom: 80px;
-  background: radial-gradient(circle at 35% 30%, #e7ffe9, #2fae5f 60%, #0f3d22);
+  width: 38px;
+  height: 38px;
+  right: 14px;
+  bottom: 70px;
+  background: radial-gradient(circle at 35% 30%, rgba(231, 255, 233, 0.8), rgba(47, 174, 95, 0.55) 60%, rgba(15, 61, 34, 0.66));
 }
 
 .action-btn.jump {
-  width: 42px;
-  height: 42px;
-  right: 10px;
-  bottom: 132px;
-  background: radial-gradient(circle at 35% 30%, #d8fbff, #2a9fd8 60%, #123a5c);
+  width: 36px;
+  height: 36px;
+  right: 8px;
+  bottom: 118px;
+  background: radial-gradient(circle at 35% 30%, rgba(216, 251, 255, 0.8), rgba(42, 159, 216, 0.55) 60%, rgba(18, 58, 92, 0.66));
 }
 
 .action-btn.burst {
-  width: 52px;
-  height: 52px;
-  right: 112px;
-  bottom: 100px;
-  background: radial-gradient(circle at 35% 30%, #fff3c4, #ffb02e 60%, #6b3a00);
-  border-color: rgba(255, 255, 255, 0.5);
+  width: 44px;
+  height: 44px;
+  right: 96px;
+  bottom: 106px;
+  background: radial-gradient(circle at 35% 30%, rgba(255, 243, 196, 0.85), rgba(255, 176, 46, 0.6) 60%, rgba(107, 58, 0, 0.7));
+  border-color: rgba(255, 255, 255, 0.45);
+  opacity: 0.66;
 }
 
 .action-btn.burst.ready {
@@ -1680,22 +1686,22 @@ p {
 /* ------------------------------------------------- barra del escuadrón */
 .gch-party {
   position: absolute;
-  left: 10px;
-  top: calc(34px + env(safe-area-inset-top));
+  left: 8px;
+  top: calc(32px + env(safe-area-inset-top));
   display: flex;
-  gap: 6px;
+  gap: 5px;
   z-index: 6;
-  padding: 5px 7px;
-  border-radius: 12px;
-  background: rgba(8, 5, 15, 0.5);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  backdrop-filter: blur(6px);
-  max-width: min(520px, 52vw);
+  padding: 4px 6px;
+  border-radius: 10px;
+  background: rgba(8, 5, 15, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(4px);
+  max-width: min(440px, 46vw);
 }
 
 .gch-slot {
   position: relative;
-  width: 44px;
+  width: 38px;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -1703,6 +1709,7 @@ p {
   padding: 0;
   border-radius: 8px;
   transition: transform 0.12s ease;
+  opacity: 0.85;
 }
 
 .gch-slot.active {
@@ -1711,11 +1718,11 @@ p {
 
 .gch-portrait {
   position: relative;
-  width: 40px;
-  height: 40px;
-  border-radius: 9px;
+  width: 34px;
+  height: 34px;
+  border-radius: 8px;
   overflow: hidden;
-  border: 2px solid rgba(255, 255, 255, 0.2);
+  border: 2px solid rgba(255, 255, 255, 0.18);
   background: #120c1e;
 }
 
@@ -1813,9 +1820,9 @@ p {
 }
 
 @media (max-width: 760px) {
-  .gch-party { max-width: 46vw; }
-  .gch-slot { width: 40px; }
-  .gch-portrait { width: 36px; height: 36px; }
+  .gch-party { max-width: 44vw; }
+  .gch-slot { width: 34px; }
+  .gch-portrait { width: 30px; height: 30px; }
   .gch-dmg-row { min-width: 130px; font-size: 10px; }
   .skill-label { font-size: 8.5px; }
 }
