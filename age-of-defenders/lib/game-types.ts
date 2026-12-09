@@ -64,6 +64,12 @@ export interface HeroRuntime {
   shotCycle: number;
   /** Acumulador de la estela elemental al correr */
   trailT: number;
+  /** Temporizador de pisada (polvo alterno de pies) */
+  stepT: number;
+  /** Pie alternante actual (1 / -1) */
+  stepSide: 1 | -1;
+  /** Temporizador de fantasma al correr a toda velocidad */
+  runGhostT: number;
 }
 
 export interface EnemyRuntime {
@@ -218,6 +224,7 @@ export function makeHero(def: HeroDef, palette: Palette, x: number, y: number): 
     grounded: true, groundY: y, iframe: 0, dodgeTime: -1,
     onPlatform: -1, dropTimer: 0, joyLatch: 0,
     landT: 1, castT: 0, auraT: 0, spin: 0, recoil: 0, shotCycle: 0, trailT: 0,
+    stepT: 0, stepSide: 1, runGhostT: 0,
   };
   recalcHero(hero);
   return hero;

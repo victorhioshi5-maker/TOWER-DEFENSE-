@@ -148,6 +148,10 @@ export default function GameClient() {
     engineRef.current = engine;
     engine.start();
     setPhase('playing');
+    // re-medir en rotación / cambio de tamaño (render nítido al DPR real)
+    const onResize = () => engine.resize();
+    window.addEventListener('resize', onResize);
+    window.addEventListener('orientationchange', onResize);
     // gancho de depuración (QA: disparar cinemática y estado desde consola)
     (window as unknown as { __aodEngine?: GameEngine }).__aodEngine = engine;
 
@@ -200,6 +204,8 @@ export default function GameClient() {
     return () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('resize', onResize);
+      window.removeEventListener('orientationchange', onResize);
       engine.stop();
       engineRef.current = null;
     };

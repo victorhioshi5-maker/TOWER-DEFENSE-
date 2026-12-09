@@ -182,15 +182,19 @@ export class GameEngine {
   private hudT = 0;
   private ended = false;
   private cine: DescentCine | null = null;
+  /** Escala del backing store respecto a las coordenadas lógicas 960×540 */
+  private viewScale = 1;
+  private viewOx = 0;
+  private viewOy = 0;
 
   constructor(canvas: HTMLCanvasElement, opts: EngineOptions) {
     this.canvas = canvas;
     this.opts = opts;
-    this.canvas.width = VIEW_W;
-    this.canvas.height = VIEW_H;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Canvas 2D no disponible');
-    this.ctx = ctx;
+    const ctx0 = canvas.getContext('2d');
+    if (!ctx0) throw new Error('Canvas 2D no disponible');
+    this.ctx = ctx0;
+    // Render a resolución real del dispositivo (anti pixelado en móvil)
+    this.resize();
     this.coreMax = 2200 + opts.stage.id * 160;
     this.coreHp = this.coreMax;
     this.heroes = opts.party.map((def, i) =>
@@ -249,6 +253,26 @@ export class GameEngine {
   setPaused(p: boolean): void {
     this.paused = p;
     this.last = performance.now();
+  }
+
+  /** Ajusta el backing store al tamaño CSS × DPR (llamar en resize/orientación) */
+  resize(): void {
+    const rect = this.canvas.getBoundingClientRect();
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const cw = rect.width || this.canvas.clientWidth || VIEW_W;
+    const ch = rect.height || this.canvas.clientHeight || VIEW_H;
+    const bw = Math.max(320, Math.round(cw * dpr));
+    const bh = Math.max(180, Math.round(ch * dpr));
+    if (this.canvas.width !== bw || this.canvas.height !== bh) {
+      this.canvas.width = bw;
+      this.canvas.height = bh;
+    }
+    const s = Math.min(bw / VIEW_W, bh / VIEW_H);
+    this.viewScale = s;
+    this.viewOx = (bw - VIEW_W * s) / 2;
+    this.viewOy = (bh - VIEW_H * s) / 2;
+    this.ctx.imageSmoothingEnabled = true;
+    this.ctx.imageSmoothingQuality = 'high';
   }
 
   setJoystick(x: number, y: number): void {
@@ -1292,6 +1316,30 @@ export class GameEngine {
           color: elColor, gravity: -40, kind: 'spark',
         });
       }
+      // pisadas: polvo alternando pies al correr sobre el suelo
+      if (h.grounded && Math.abs(h.vx) > 150) {
+        h.stepT -= dt;
+        if (h.stepT <= 0) {
+          h.stepT = Math.max(0.13, 30 / Math.max(80, Math.abs(h.vx)));
+          h.stepSide = (h.stepSide === 1 ? -1 : 1) as 1 | -1;
+          this.particles.push({
+            x: h.x + h.stepSide * 7, y: h.y - 2,
+            vx: -h.vx * 0.14 + (Math.random() - 0.5) * 34, vy: -16 - Math.random() * 24,
+            life: 0.34, maxLife: 0.34, size: 2 + Math.random() * 2.8,
+            color: 'rgba(206,198,226,0.7)', gravity: 150, kind: 'smoke',
+          });
+        }
+      } else {
+        h.stepT = 0;
+      }
+      // fantasmas de velocidad al correr a fondo (sensación de agilidad)
+      if (h.grounded && Math.abs(h.vx) > 320) {
+        h.runGhostT -= dt;
+        if (h.runGhostT <= 0) {
+          h.runGhostT = 0.085;
+          this.pushGhost(h);
+        }
+      }
       // imágenes fantasma durante la esquiva (ESQ)
       if (h.iframe > 0.14) {
         this.ghostT -= dt;
@@ -1370,8 +1418,12 @@ export class GameEngine {
       h.joyLatch = 0;
     }
 
+    // aceleración suave: la velocidad se acerca al objetivo (sin saltos de cartón)
     const nx = Math.abs(jx) > 0.12 ? Math.sign(jx) : 0;
-    h.vx = nx * speed;
+    const targetVx = nx * speed;
+    const accel = h.grounded ? 1 - Math.exp(-dt * 9) : 1 - Math.exp(-dt * 4.5);
+    h.vx += (targetVx - h.vx) * accel;
+    if (nx === 0 && Math.abs(h.vx) < 5) h.vx = 0;
     h.x += h.vx * dt;
     if (Math.abs(nx) > 0.05) h.facing = nx > 0 ? 1 : -1;
     // rebote de esquiva
@@ -1456,7 +1508,9 @@ export class GameEngine {
       h.x += push * speed * 0.8 * dt;
       moving = true;
     }
-    h.vx = moving ? h.facing * speed * 0.6 : 0;
+    // velocidad visual suavizada (inercia para la inclinación y el rebote)
+    const vTarget = moving ? h.facing * speed * 0.85 : 0;
+    h.vx += (vTarget - h.vx) * (1 - Math.exp(-dt * 8));
   }
 
   private updateEnemies(dt: number): void {
@@ -1682,7 +1736,12 @@ export class GameEngine {
     const shakeX = this.shake > 0 ? (Math.random() - 0.5) * this.shake : 0;
     const shakeY = this.shake > 0 ? (Math.random() - 0.5) * this.shake : 0;
 
-    ctx.clearRect(0, 0, VIEW_W, VIEW_H);
+    // resolución nativa del dispositivo: limpiar todo y montar el espacio lógico 960×540
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    ctx.setTransform(this.viewScale, 0, 0, this.viewScale, this.viewOx, this.viewOy);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     drawBackground(ctx, this.opts.stage, t, this.camX);
 
     ctx.save();

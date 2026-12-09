@@ -314,9 +314,17 @@ export function drawHeroGhost(ctx: CanvasRenderingContext2D, g: GhostAfterimage)
     const ratio = g.art.width / g.art.height;
     const h = HERO_BODY_H;
     const w = h * ratio;
-    ctx.globalAlpha = life * 0.42;
-    ctx.filter = `brightness(1.9) saturate(0.6) drop-shadow(0 0 10px ${g.color})`;
+    // aditivo en vez de ctx.filter: mucho más barato en móvil a alta resolución
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = life * 0.4;
     ctx.drawImage(g.art, -w * 0.5, -h + 2, w, h);
+    ctx.globalAlpha = life * 0.22;
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = g.color;
+    ctx.globalAlpha = life * 0.16;
+    ctx.beginPath();
+    ctx.ellipse(0, -h * 0.45, w * 0.3, h * 0.42, 0, 0, Math.PI * 2);
+    ctx.fill();
   } else {
     // sin arte: silueta de color elemental
     ctx.globalAlpha = life * 0.4;
@@ -328,6 +336,46 @@ export function drawHeroGhost(ctx: CanvasRenderingContext2D, g: GhostAfterimage)
     ctx.fill();
   }
   ctx.restore();
+}
+
+/**
+ * Dibuja el sprite en tiras horizontales con onda orgánica: la cabeza lidera al
+ * correr, el torso ondea con retardo y el idle respira. Da vida a una sola
+ * imagen estática (animación procedural estilo paper-doll).
+ */
+function drawSpriteSlices(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLCanvasElement,
+  x0: number,
+  y0: number,
+  w: number,
+  h: number,
+  lean: number,
+  waveAmp: number,
+  phase: number
+): void {
+  const slices = 12;
+  const srcSliceH = img.height / slices;
+  const dstSliceH = h / slices;
+  for (let i = 0; i < slices; i++) {
+    // u = 0 en los pies, 1 en la cabeza (la fuente crece hacia arriba)
+    const u = 1 - i / (slices - 1);
+    const offX =
+      lean * Math.pow(u, 1.7) +
+      Math.sin(phase - i * 0.62) * waveAmp * u +
+      Math.cos(phase * 1.9 - i * 1.1) * waveAmp * 0.3 * u;
+    ctx.drawImage(
+      img,
+      0,
+      srcSliceH * i,
+      img.width,
+      srcSliceH,
+      x0 + offX,
+      y0 + dstSliceH * i,
+      w,
+      dstSliceH + 0.7 // solape mínimo para que no aparezcan líneas
+    );
+  }
 }
 
 export function drawHeroSprite(
@@ -416,7 +464,9 @@ export function drawHeroSprite(
   }
 
   ctx.scale(hero.facing, 1);
-  if (running) ctx.rotate(Math.sin(hero.anim * 12) * 0.045);
+  // inclinación de carrera proporcional a la velocidad real (no un temblor fijo)
+  const speedRatio = Math.min(1, Math.abs(hero.vx) / 320);
+  if (speedRatio > 0.05) ctx.rotate(speedRatio * 0.085 * Math.sin(hero.anim * (9 + speedRatio * 7)) * 0.6 + speedRatio * 0.05);
   if (inAir) ctx.rotate(Math.max(-0.16, Math.min(0.16, hero.vy * 0.00035)));
   if (lunging > 0) ctx.translate(lunging * 16, -lunging * 4);
   // retroceso del disparo (tiradores / artillera)
@@ -438,30 +488,38 @@ export function drawHeroSprite(
     else if (inAir) sy = 1 + Math.min(0.09, Math.abs(hero.vy) * 0.00022);
     const h = HERO_BODY_H * (useAtk ? 1 + lunging * 0.05 : 1) * sy;
     const w = h * ratio;
+    const x0 = -w * 0.5;
+    const y0 = -h + 2;
     const flash = hero.hitAnim > 0 ? Math.min(1, hero.hitAnim * 4) : 0;
-    if (hero.flash > 0 || hero.hitAnim > 0) {
-      ctx.filter = flash > 0
-        ? `brightness(${1 + flash * 1.4}) saturate(${1 - flash * 0.7})`
-        : 'brightness(1.7)';
-    }
-    if (hero.buffTime > 0) ctx.filter = `brightness(1.15) drop-shadow(0 0 8px ${el.color})`;
-    if (hero.auraT > 0) ctx.filter = `drop-shadow(0 0 10px ${el.color}) brightness(1.12)`;
-    ctx.drawImage(chosen, -w * 0.5, -h + 2, w, h);
-    ctx.filter = 'none';
+
+    // ---- animación orgánica por tiras (cabeza lidera, torso ondea, idle respira)
+    const movingBody = speedRatio > 0.08 || inAir;
+    const lean = Math.max(-0.6, Math.min(1, (hero.vx * hero.facing) / 320)) * 13;
+    const waveAmp = movingBody ? 1.5 + speedRatio * 2.4 : 0.55;
+    const phase = movingBody
+      ? hero.anim * (9 + speedRatio * 7)
+      : hero.anim * 2.1 + Math.sin(hero.anim * 0.7) * 2;
+    drawSpriteSlices(ctx, chosen, x0, y0, w, h, lean, waveAmp, phase);
+
+    // destello al recibir daño: capa aditiva (barata, sin ctx.filter)
     if (hero.hitAnim > 0) {
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
-      ctx.globalAlpha = flash * 0.35;
-      ctx.drawImage(chosen, -w * 0.5, -h + 2, w, h);
+      ctx.globalAlpha = flash * 0.55;
+      ctx.drawImage(chosen, x0, y0, w, h);
       ctx.restore();
     }
     // resplandor elemental al golpear
     if (useAtk) {
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
-      ctx.globalAlpha = lunging * 0.4;
-      ctx.filter = `brightness(1.6) drop-shadow(0 0 14px ${el.color})`;
-      ctx.drawImage(chosen, -w * 0.5, -h + 2, w, h);
+      ctx.globalAlpha = lunging * 0.32;
+      ctx.drawImage(chosen, x0, y0, w, h);
+      ctx.globalAlpha = lunging * 0.3;
+      ctx.fillStyle = el.color;
+      ctx.beginPath();
+      ctx.ellipse(0, -h * 0.45, w * 0.32, h * 0.4, 0, 0, Math.PI * 2);
+      ctx.fill();
       ctx.restore();
     }
   } else {
@@ -491,8 +549,8 @@ export function drawHeroSprite(
   // Estela de esquiva
   if (hero.flash > 0.2) {
     ctx.save();
-    ctx.globalAlpha = hero.flash * 0.4;
-    ctx.filter = 'brightness(2)';
+    ctx.globalAlpha = hero.flash * 0.45;
+    ctx.globalCompositeOperation = 'lighter';
     if (art) {
       const ratio = art.width / art.height;
       const h = HERO_BODY_H;
