@@ -29,6 +29,7 @@ import {
   type Summon,
   type UpgradeChoice,
 } from './game-types';
+import type { HeroRig } from './game-render';
 import {
   CORE_X,
   GROUND_Y,
@@ -58,6 +59,7 @@ import {
   loadBodyArt,
   loadEnemyArt,
   loadFaceArt,
+  loadHeroRig,
   loadHeroArt,
   loadOfficialArt,
   type DescentCine,
@@ -182,6 +184,8 @@ export class GameEngine {
   private hudT = 0;
   private ended = false;
   private cine: DescentCine | null = null;
+  /** Rigs articulados por héroe (cabeza/torso/piernas) */
+  private rigs = new Map<string, HeroRig>();
   /** Escala del backing store respecto a las coordenadas lógicas 960×540 */
   private viewScale = 1;
   private viewOx = 0;
@@ -212,6 +216,10 @@ export class GameEngine {
       });
       loadFaceArt(opts.party[i].id).then((art) => {
         this.faces.set(opts.party[i].id, art);
+      });
+      // esqueleto articulado (paper-doll): si existe, anima zancadas y torsión
+      loadHeroRig(opts.party[i].id).then((rig) => {
+        if (rig) this.rigs.set(opts.party[i].id, rig);
       });
       loadBodyArt(opts.party[i].id, '').then((art) => {
         this.arts.set(`body|${opts.party[i].id}`, art);
@@ -1773,7 +1781,8 @@ export class GameEngine {
       // con arte oficial, la acción se expresa con movimiento (sin pose IA)
       const atkArt = official ? null : this.atkArts.get(h.def.id) ?? null;
       const sortY = h.y + (i === this.activeIdx ? 28 : 0);
-      drawables.push({ y: sortY, draw: () => drawHeroSprite(ctx, h, t, bodyArt, atkArt, i === this.activeIdx) });
+      const rig = this.rigs.get(h.def.id) ?? null;
+      drawables.push({ y: sortY, draw: () => drawHeroSprite(ctx, h, t, bodyArt, atkArt, i === this.activeIdx, rig) });
     }
     for (const e of this.enemies) {
       if (e.dead) continue;

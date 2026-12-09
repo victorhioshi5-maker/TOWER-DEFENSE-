@@ -378,24 +378,169 @@ function drawSpriteSlices(
   }
 }
 
+/** Parte articulada del rig: imagen + posición relativa al origen (pies) + pivote local */
+export interface RigPart {
+  img: HTMLCanvasElement;
+  /** Offset de la esquina de la pieza respecto al origen (centro-x, línea de pies) en px del arte */
+  dx: number;
+  dy: number;
+  /** Pivote de rotación en coords locales de la pieza */
+  px: number;
+  py: number;
+}
+
+/** Esqueleto del personaje: cabeza, torso y dos piernas */
+export interface HeroRig {
+  /** Altura del bbox del arte en px (referencia de escala) */
+  scale: number;
+  parts: { head: RigPart; torso: RigPart; legA: RigPart; legB: RigPart };
+}
+
+/** Carga el rig articulado generado por scripts/build_rigs.py (null si falta) */
+export async function loadHeroRig(heroId: string): Promise<HeroRig | null> {
+  try {
+    const res = await fetch(`/assets/characters/rig/${heroId}/rig.json`);
+    if (!res.ok) return null;
+    const meta = (await res.json()) as {
+      scaleRef: number;
+      parts: Record<string, { file: string; dx: number; dy: number; px: number; py: number }>;
+    };
+    const keys = ['head', 'torso', 'legA', 'legB'] as const;
+    const parts = {} as HeroRig['parts'];
+    for (const k of keys) {
+      const m = meta.parts[k];
+      if (!m) return null;
+      const img = await loadPlain(`/assets/characters/rig/${heroId}/${m.file}`, `rig|${heroId}|${k}`);
+      if (!img) return null;
+      parts[k] = { img, dx: m.dx, dy: m.dy, px: m.px, py: m.py };
+    }
+    return { scale: meta.scaleRef, parts };
+  } catch {
+    return null;
+  }
+}
+
+function easeOutCubic(x: number): number {
+  return 1 - Math.pow(1 - x, 3);
+}
+
+/**
+ * Animación esquelética procedural (paper-doll): las piernas alternan zancadas
+ * reales, el torso se inclina y retuerce al atacar, la cabeza sigue con retardo.
+ * Se llama ya dentro de translate(pies) + scale(facing,1); unidades = px del arte.
+ */
+function drawRigged(
+  ctx: CanvasRenderingContext2D,
+  hero: HeroRuntime,
+  rig: HeroRig,
+  t: number,
+  flash = 0
+): void {
+  const s = HERO_BODY_H / rig.scale;
+  const speedRatio = Math.min(1, Math.abs(hero.vx) / 320);
+  const inAir = !hero.grounded;
+  const attack = Math.max(0, hero.attackAnim);
+  const lunging = attack > 0 ? Math.sin(Math.min(1, attack / 0.32) * Math.PI) : 0;
+
+  ctx.save();
+  ctx.scale(s, s);
+  // squash al aterrizar y estirón en el aire (anclado a los pies)
+  if (hero.landT < 0.18) ctx.scale(1, 1 - 0.15 * Math.sin((hero.landT / 0.18) * Math.PI));
+  else if (inAir) ctx.scale(1, 1 + Math.min(0.09, Math.abs(hero.vy) * 0.00022));
+
+  const moving = speedRatio > 0.06 && !inAir;
+  const phase = hero.anim * (8 + speedRatio * 6.5);
+  const swing = moving
+    ? Math.sin(phase) * 0.36 * (0.35 + 0.65 * speedRatio)
+    : inAir ? 0 : Math.sin(t * 1.6 + hero.anim * 1.7) * 0.025;
+  const liftA = moving ? Math.max(0, Math.sin(phase)) * 7 * speedRatio : 0;
+  const liftB = moving ? Math.max(0, -Math.sin(phase)) * 7 * speedRatio : 0;
+  let legARot = -swing;
+  let legBRot = swing;
+  if (inAir) {
+    legARot = -0.34;
+    legBRot = 0.52;
+  }
+
+  const fwd = Math.max(-0.6, Math.min(1, (hero.vx * hero.facing) / 320));
+  let torsoRot = fwd * 0.10;
+  let torsoDx = 0;
+  const torsoLift = moving
+    ? -Math.abs(Math.sin(phase)) * 4 * (0.4 + speedRatio)
+    : Math.sin(t * 2.0 + hero.anim) * 1.5; // respiración en reposo
+
+  // --- poses de ataque por arquetipo ---
+  if (lunging > 0) {
+    // melé: torsión hacia adelante + zancada delantera
+    torsoRot += 0.26 * lunging;
+    torsoDx += 10 * lunging;
+    legARot += -0.18 * lunging;
+  }
+  if (hero.recoil > 0) {
+    // tirador/artillera: retroceso del torso
+    torsoRot += -hero.recoil * 1.15;
+    torsoDx += -hero.recoil * 14;
+  }
+  if (hero.spin > 0) {
+    // arrojadizo: armado hacia atrás y látigo hacia adelante (sin giro completo)
+    const q = 1 - Math.min(1, hero.spin / 0.28);
+    const whip = q < 0.45 ? -0.48 * (q / 0.45) : -0.48 + 0.9 * easeOutCubic((q - 0.45) / 0.55);
+    torsoRot += whip;
+    torsoDx += whip * 15;
+  }
+  if (hero.castT > 0) {
+    // invocador: arqueo hacia atrás al conjurar
+    const cp = Math.min(1, 1 - hero.castT / 0.55);
+    torsoRot += -0.13 * Math.sin(cp * Math.PI);
+  }
+
+  const headRot =
+    torsoRot * 0.5 +
+    (moving ? Math.sin(phase - 0.9) * 0.06 * speedRatio : Math.sin(t * 1.3 + hero.anim) * 0.03);
+
+  const drawPart = (part: RigPart, rot: number, lift = 0, dxShift = 0, liftAll = 0) => {
+    ctx.save();
+    ctx.translate(part.dx + dxShift, part.dy + lift + liftAll);
+    ctx.translate(part.px, part.py);
+    ctx.rotate(rot);
+    if (flash > 0) {
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.globalAlpha = flash;
+    }
+    ctx.drawImage(part.img, -part.px, -part.py);
+    ctx.restore();
+  };
+
+  // orden: pierna trasera, pierna delantera, torso (encima de las caderas), cabeza
+  drawPart(rig.parts.legB, legBRot, liftB);
+  drawPart(rig.parts.legA, legARot, liftA);
+  drawPart(rig.parts.torso, torsoRot, 0, torsoDx, torsoLift);
+  drawPart(rig.parts.head, headRot, 0, torsoDx * 0.55, torsoLift);
+
+  ctx.restore();
+}
+
 export function drawHeroSprite(
   ctx: CanvasRenderingContext2D,
   hero: HeroRuntime,
   t: number,
   art: HTMLCanvasElement | null,
   atkArt: HTMLCanvasElement | null,
-  isActive = true
+  isActive = true,
+  rig: HeroRig | null = null
 ): void {
   const el = ELEMENTS[hero.def.elements[0]];
   const running = Math.abs(hero.vx) > 12;
-  const bob = running ? Math.abs(Math.sin(hero.anim * 12)) * -6 : Math.sin(hero.anim * 2.6) * 2.6;
+  const bob = rig ? 0 : running ? Math.abs(Math.sin(hero.anim * 12)) * -6 : Math.sin(hero.anim * 2.6) * 2.6;
   const attack = Math.max(0, hero.attackAnim);
   const lunging = attack > 0 ? Math.sin(Math.min(1, attack * 3.2) * Math.PI) : 0;
   const inAir = !hero.grounded;
   // levitación ligera al conjurar (invocadores / grimorios)
   const castLift = hero.castT > 0 ? Math.sin(Math.min(1, hero.castT / 0.55) * Math.PI) * 9 : 0;
 
-  drawShadow(ctx, hero.x, hero.y, 24, hero.grounded ? 0.34 : 0.16);
+  // sombra que acompaña la zancada (se encoge con la pisada)
+  const stride = rig ? Math.abs(Math.sin(hero.anim * (8 + Math.min(1, Math.abs(hero.vx) / 320) * 6.5))) : 0;
+  drawShadow(ctx, hero.x, hero.y, 24 - (rig && running ? stride * 3 : 0), hero.grounded ? 0.34 : 0.16);
 
   ctx.save();
   ctx.translate(hero.x, hero.y + (inAir ? 0 : bob) - castLift);
@@ -464,23 +609,27 @@ export function drawHeroSprite(
   }
 
   ctx.scale(hero.facing, 1);
-  // inclinación de carrera proporcional a la velocidad real (no un temblor fijo)
   const speedRatio = Math.min(1, Math.abs(hero.vx) / 320);
-  if (speedRatio > 0.05) ctx.rotate(speedRatio * 0.085 * Math.sin(hero.anim * (9 + speedRatio * 7)) * 0.6 + speedRatio * 0.05);
-  if (inAir) ctx.rotate(Math.max(-0.16, Math.min(0.16, hero.vy * 0.00035)));
-  if (lunging > 0) ctx.translate(lunging * 16, -lunging * 4);
-  // retroceso del disparo (tiradores / artillera)
-  if (hero.recoil > 0) ctx.translate(-hero.recoil * 46, 0);
-  // giro rápido al lanzar (arrojadizos)
-  if (hero.spin > 0) {
-    ctx.translate(0, -HERO_BODY_H * 0.52);
-    ctx.rotate((1 - hero.spin / 0.28) * Math.PI * 2);
-    ctx.translate(0, HERO_BODY_H * 0.52);
+  if (rig) {
+    // ---- esqueleto articulado: zancadas reales, torso y cabeza animados
+    // (las poses de inclinación/recoil/lunge las aplica el propio rig)
+    drawRigged(ctx, hero, rig, t);
+    if (hero.hitAnim > 0) {
+      drawRigged(ctx, hero, rig, t, Math.min(1, hero.hitAnim * 4) * 0.5);
+    }
+  } else {
+    if (speedRatio > 0.05) ctx.rotate(speedRatio * 0.085 * Math.sin(hero.anim * (9 + speedRatio * 7)) * 0.6 + speedRatio * 0.05);
+    if (inAir) ctx.rotate(Math.max(-0.16, Math.min(0.16, hero.vy * 0.00035)));
+    if (lunging > 0) ctx.translate(lunging * 16, -lunging * 4);
+    // retroceso del disparo (tiradores / artillera)
+    if (hero.recoil > 0) ctx.translate(-hero.recoil * 46, 0);
   }
 
   const useAtk = attack > 0.08 && Boolean(atkArt);
   const chosen = useAtk ? atkArt : art;
-  if (chosen) {
+  if (rig) {
+    // el flash de daño lo dibuja drawRigged (capa aditiva sobre el esqueleto)
+  } else if (chosen) {
     const ratio = chosen.width / chosen.height;
     // compresión al aterrizar (squash & stretch) y estirón en el aire
     let sy = 1;
