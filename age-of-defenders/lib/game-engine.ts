@@ -44,6 +44,7 @@ import {
   drawCore,
   drawDescentCinematic,
   drawEnemySprite,
+  drawHeroGhost,
   drawHeroSprite,
   drawOffscreenPortalMarker,
   drawParticle,
@@ -56,8 +57,11 @@ import {
   lerp,
   loadBodyArt,
   loadEnemyArt,
+  loadFaceArt,
   loadHeroArt,
+  loadOfficialArt,
   type DescentCine,
+  type GhostAfterimage,
 } from './game-render';
 
 export type { UpgradeChoice } from './game-types';
@@ -141,6 +145,13 @@ export class GameEngine {
   private arts = new Map<string, HTMLCanvasElement | null>();
   private atkArts = new Map<string, HTMLCanvasElement | null>();
   private enemyArts = new Map<string, HTMLCanvasElement | null>();
+  /** Primer plano del rostro para el Cut-In del Burst */
+  private faces = new Map<string, HTMLCanvasElement | null>();
+  /** Imágenes fantasma de la esquiva (ESQ) */
+  private ghosts: GhostAfterimage[] = [];
+  private ghostT = 0;
+  /** Explosión masiva del Burst que se ejecuta al terminar el Cut-In */
+  private pendingBurst: (() => void) | null = null;
   private activeIdx = 0;
   private enemies: EnemyRuntime[] = [];
   private projectiles: Projectile[] = [];
@@ -189,6 +200,14 @@ export class GameEngine {
       const skin = opts.skinIds?.[i] ?? 'base';
       loadHeroArt(opts.party[i].id, skin).then((art) => {
         this.arts.set(heroArtKey(opts.party[i].id, skin), art);
+      });
+      // ELenco oficial: sprite principal del juego (ranura de imagen por personaje).
+      // Si no existe, el motor usa el arte IA (body) y al final el color elemental.
+      loadOfficialArt(opts.party[i].id).then((art) => {
+        this.arts.set(`official|${opts.party[i].id}`, art);
+      });
+      loadFaceArt(opts.party[i].id).then((art) => {
+        this.faces.set(opts.party[i].id, art);
       });
       loadBodyArt(opts.party[i].id, '').then((art) => {
         this.arts.set(`body|${opts.party[i].id}`, art);
@@ -273,6 +292,21 @@ export class GameEngine {
     this.burstParticles(hero.x, hero.y - 30, 8, '#bfe8ff', 'spark');
   }
 
+  /** Destello de Parry perfecto: aturde, recarga Burst y blinda al héroe. */
+  private parryFlash(h: HeroRuntime): void {
+    h.iframe = Math.max(h.iframe, 0.5);
+    h.burstCharge = Math.min(100, h.burstCharge + 35 * h.burstGain);
+    h.flash = 0.6;
+    this.floatText(h.x, h.y - 84, '¡PARRY!', '#ffd166', true);
+    this.pushEvent({ type: 'toast', text: 'Perfect Parry — Burst +35' });
+    this.shake = Math.max(this.shake, 9);
+    this.particles.push({
+      x: h.x, y: h.y - 36, vx: 0, vy: 0, life: 0.5, maxLife: 0.5, size: 26,
+      color: '#ffd166', gravity: 0, kind: 'ring',
+    });
+    this.burstParticles(h.x, h.y - 36, 14, '#ffd166', 'spark');
+  }
+
   jump(): void {
     const hero = this.active();
     if (!hero.alive || !hero.grounded || this.blocked()) return;
@@ -307,108 +341,122 @@ export class GameEngine {
     const hero = this.active();
     if (!hero.alive || hero.burstCharge < 100 || this.blocked()) return;
     hero.burstCharge = 0;
-    this.shake = Math.max(this.shake, 10);
-    this.hitStop = 0.12;
     const def = hero.def.burst;
     const el = hero.def.elements[0];
     const color = ELEMENTS[el].color;
-    // cinemática estilo Descent Skill (solo el héroe activo)
+    this.shake = Math.max(this.shake, 8);
+    this.hitStop = 0.1;
+    // Cut-In cinematográfico de 1.2s: el tiempo del fondo se congela y la
+    // explosión elemental masiva estalla AL TERMINAR el primer plano.
     this.cine = {
       name: hero.def.name,
-      title: def.name,
+      title: def.title,
       color,
-      artKey: `body|${hero.def.id}`,
+      artKey: `official|${hero.def.id}`,
       t: 0,
-      dur: 1.9,
+      dur: 1.2,
       damage: 0,
     };
-    let burstDamage = 0;
-    const dealBurst = (e: EnemyRuntime, raw: number) => {
-      burstDamage += this.damageEnemy(e, raw, el, true);
+    const caster = hero;
+    this.pushEvent({ type: 'toast', text: `BURST: ${def.title}` });
+    this.burstParticles(hero.x, hero.y - 40, 20, color, 'spark');
+    this.pendingBurst = () => {
+      if (this.ended || !caster.alive) return;
+      // aura resplandeciente persistente 8s: +velocidad y +daño
+      caster.auraT = 8;
+      caster.flash = 0.6;
+      this.shake = 18;
+      this.explosionAt(caster.x, caster.y - 42, def.radius ?? 210, color);
+      let burstDamage = 0;
+      const dealBurst = (e: EnemyRuntime, raw: number) => {
+        burstDamage += this.damageEnemy(e, raw, el, true);
+      };
+      switch (def.kind) {
+        case 'aoe':
+        case 'dot': {
+          const dmg = this.atkOf(caster) * (def.power / 100);
+          for (const e of this.enemies) {
+            if (e.dead) continue;
+            if (Math.abs(e.x - caster.x) < (def.radius ?? 200) && Math.abs(e.y - caster.y) < 150) {
+              dealBurst(e, dmg);
+              if (def.kind === 'dot') e.dot = { dps: this.atkOf(caster) * 0.22, time: 4 };
+            }
+          }
+          break;
+        }
+        case 'barrage': {
+          for (let i = 0; i < 12; i++) {
+            const target = this.nearestEnemy(caster.x, caster.y, 1e9);
+            const angle = -0.55 + i * 0.1 + (target ? Math.atan2(target.y - caster.y, target.x - caster.x) : 0);
+            this.spawnProjectile(caster, caster.x + Math.cos(angle) * 20, caster.y - 40 + Math.sin(angle) * 20,
+              Math.cos(angle) * 560, Math.sin(angle) * 560, this.atkOf(caster) * (def.power / 900), el, color, 1);
+          }
+          break;
+        }
+        case 'heal': {
+          for (const h of this.heroes) {
+            if (h.alive) h.hp = Math.min(h.maxHp, h.hp + h.maxHp * 0.3);
+            this.floatText(h.x, h.y - 60, `+${Math.round(h.maxHp * 0.3)}`, '#7dff8a');
+          }
+          break;
+        }
+        case 'summon': {
+          for (let i = 0; i < 3; i++) {
+            this.summons.push({
+              x: caster.x + 40 + i * 34, y: caster.y - 10 - i * 18, life: 12, maxLife: 12,
+              damage: this.atkOf(caster) * (def.power / 100), attackCd: 0.8, color,
+              element: el, owner: caster.def.id,
+            });
+          }
+          break;
+        }
+        case 'buff': {
+          for (const h of this.heroes) {
+            h.buffTime = 9;
+            h.buffMult = 1.5;
+            h.auraT = Math.max(h.auraT, 8);
+          }
+          break;
+        }
+        case 'stun': {
+          for (const e of this.enemies) {
+            if (!e.dead && Math.abs(e.x - caster.x) < (def.radius ?? 170)) {
+              e.stun = Math.max(e.stun, 2.4);
+              dealBurst(e, this.atkOf(caster) * (def.power / 220));
+            }
+          }
+          break;
+        }
+        case 'dash': {
+          const dashRange = 220;
+          for (const e of this.enemies) {
+            if (e.dead) continue;
+            const dx = e.x - caster.x;
+            if (dx * caster.facing > 0 && Math.abs(dx) < dashRange && Math.abs(e.y - caster.y) < 140) {
+              dealBurst(e, this.atkOf(caster) * (def.power / 110));
+            }
+          }
+          caster.x = Math.max(CORE_X + 40, Math.min(WORLD_W - 60, caster.x + caster.facing * dashRange));
+          caster.flash = 0.5;
+          for (let i = 0; i < 8; i++) {
+            this.particles.push({
+              x: caster.x - caster.facing * i * 26, y: caster.y - 30 - i * 4, vx: 0, vy: 0,
+              life: 0.35, maxLife: 0.35, size: 14, color, gravity: 0, kind: 'spark',
+            });
+          }
+          break;
+        }
+      }
+      // número gigante con el daño total del Burst
+      if (burstDamage > 0) {
+        this.particles.push({
+          x: caster.x, y: caster.y - 130, vx: 0, vy: -30, life: 1.1, maxLife: 1.1,
+          size: 1, color: '#ffd166', gravity: 60, kind: 'text',
+          text: String(Math.round(burstDamage)), angle: 1,
+        });
+      }
+      if (this.cine) this.cine.damage = Math.round(burstDamage);
     };
-    this.pushEvent({ type: 'toast', text: def.name.toUpperCase() });
-    this.burstParticles(hero.x, hero.y - 40, 26, color, 'spark');
-    this.particles.push({
-      x: hero.x, y: hero.y - 40, vx: 0, vy: 0, life: 0.7, maxLife: 0.7,
-      size: def.radius ? def.radius * 0.4 : 60, color, gravity: 0, kind: 'ring',
-    });
-    switch (def.kind) {
-      case 'aoe':
-      case 'dot': {
-        const dmg = hero.atk * (def.power / 100);
-        for (const e of this.enemies) {
-          if (e.dead) continue;
-          if (Math.abs(e.x - hero.x) < (def.radius ?? 200) && Math.abs(e.y - hero.y) < 150) {
-            dealBurst(e, dmg);
-            if (def.kind === 'dot') e.dot = { dps: hero.atk * 0.22, time: 4 };
-          }
-        }
-        this.shake = 14;
-        break;
-      }
-      case 'barrage': {
-        for (let i = 0; i < 9; i++) {
-          const target = this.nearestEnemy(hero.x, hero.y, 1e9);
-          const angle = -0.5 + i * 0.125 + (target ? Math.atan2(target.y - hero.y, target.x - hero.x) : 0);
-          this.spawnProjectile(hero, hero.x + Math.cos(angle) * 20, hero.y - 40 + Math.sin(angle) * 20,
-            Math.cos(angle) * 520, Math.sin(angle) * 520, hero.atk * (def.power / 900), el, color, 1);
-        }
-        break;
-      }
-      case 'heal': {
-        for (const h of this.heroes) {
-          if (h.alive) h.hp = Math.min(h.maxHp, h.hp + h.maxHp * 0.3);
-          this.floatText(h.x, h.y - 60, `+${Math.round(h.maxHp * 0.3)}`, '#7dff8a');
-        }
-        break;
-      }
-      case 'summon': {
-        for (let i = 0; i < 3; i++) {
-          this.summons.push({
-            x: hero.x + 40 + i * 34, y: hero.y - 10 - i * 18, life: 12, maxLife: 12,
-            damage: hero.atk * (def.power / 100), attackCd: 0.8, color,
-            element: el, owner: hero.def.id,
-          });
-        }
-        break;
-      }
-      case 'buff': {
-        for (const h of this.heroes) {
-          h.buffTime = 9;
-          h.buffMult = 1.5;
-        }
-        break;
-      }
-      case 'stun': {
-        for (const e of this.enemies) {
-          if (!e.dead && Math.abs(e.x - hero.x) < (def.radius ?? 170)) {
-            e.stun = Math.max(e.stun, 2.4);
-            dealBurst(e, hero.atk * (def.power / 220));
-          }
-        }
-        break;
-      }
-      case 'dash': {
-        const dashRange = 220;
-        for (const e of this.enemies) {
-          if (e.dead) continue;
-          const dx = e.x - hero.x;
-          if (dx * hero.facing > 0 && Math.abs(dx) < dashRange && Math.abs(e.y - hero.y) < 140) {
-            dealBurst(e, hero.atk * (def.power / 110));
-          }
-        }
-        hero.x = Math.max(CORE_X + 40, Math.min(WORLD_W - 60, hero.x + hero.facing * dashRange));
-        hero.flash = 0.5;
-        for (let i = 0; i < 8; i++) {
-          this.particles.push({
-            x: hero.x - hero.facing * i * 26, y: hero.y - 30 - i * 4, vx: 0, vy: 0,
-            life: 0.35, maxLife: 0.35, size: 14, color, gravity: 0, kind: 'spark',
-          });
-        }
-        break;
-      }
-    }
-    if (this.cine) this.cine.damage = Math.round(burstDamage);
   }
 
   switchHero(index: number): void {
@@ -487,14 +535,17 @@ export class GameEngine {
     owner: HeroRuntime | null,
     x: number, y: number, vx: number, vy: number,
     damage: number, element: ElementId, color: string, pierce: number,
-    fromEnemy = false
-  ): void {
-    this.projectiles.push({
+    fromEnemy = false,
+    kind: Projectile['kind'] = 'bullet'
+  ): Projectile {
+    const p: Projectile = {
       x, y, vx, vy, damage, element, color,
-      radius: fromEnemy ? 7 : 5.5, life: 2.2, owner: fromEnemy ? 'enemy' : 'hero',
-      pierce, trail: [],
-    });
+      radius: fromEnemy ? 7 : kind === 'ray' ? 4 : 5.5, life: kind === 'grenade' ? 3 : 2.2,
+      owner: fromEnemy ? 'enemy' : 'hero', pierce, trail: [], kind,
+    };
+    this.projectiles.push(p);
     void owner;
+    return p;
   }
 
   private nearestEnemy(x: number, y: number, maxDist: number): EnemyRuntime | null {
@@ -665,42 +716,289 @@ export class GameEngine {
   }
 
   // -------------------------------------------------------------- ataques
+  /** ATK efectivo (aura del Burst: +30% daño durante 8s) */
+  private atkOf(hero: HeroRuntime): number {
+    return hero.atk * (hero.auraT > 0 ? 1.3 : 1);
+  }
+
+  /** Arquetipo de combate del elenco oficial */
+  private archetype(hero: HeroRuntime): 'shooter' | 'thrower' | 'melee' | 'artillery' | 'caster' {
+    switch (hero.def.id) {
+      case 'alise':
+      case 'dhan':
+      case 'nova':
+        return 'shooter';
+      case 'aria':
+      case 'alucia':
+        return 'thrower';
+      case 'erian':
+      case 'elian':
+      case 'seres':
+        return 'melee';
+      case 'yuri':
+        return 'artillery';
+      default:
+        return 'caster';
+    }
+  }
+
+  private aimAt(hero: HeroRuntime, target: EnemyRuntime | null, offY = 42): number {
+    return target
+      ? Math.atan2(target.y - 28 - (hero.y - offY), target.x - hero.x)
+      : hero.facing === 1 ? 0 : Math.PI;
+  }
+
+  /** Explosión elemental de área (granadas, naipes, burst) */
+  private explosionAt(x: number, y: number, radius: number, color: string): void {
+    this.particles.push({
+      x, y, vx: 0, vy: 0, life: 0.55, maxLife: 0.55, size: radius * 0.42, color, gravity: 0, kind: 'ring',
+    });
+    this.particles.push({
+      x, y, vx: 0, vy: 0, life: 0.5, maxLife: 0.5, size: radius * 0.3, color, gravity: 0, kind: 'arcane', spin: 4,
+    });
+    this.burstParticles(x, y, 24, color, 'spark');
+    for (let i = 0; i < 6; i++) {
+      this.particles.push({
+        x: x + (Math.random() - 0.5) * radius, y: y + (Math.random() - 0.5) * 30,
+        vx: (Math.random() - 0.5) * 60, vy: -70 - Math.random() * 90,
+        life: 0.6 + Math.random() * 0.3, maxLife: 0.9, size: 6 + Math.random() * 8,
+        color, gravity: 150, kind: 'smoke',
+      });
+    }
+    this.shake = Math.max(this.shake, 8);
+  }
+
   private performAttack(hero: HeroRuntime, manual: boolean): void {
-    const el = hero.def.elements[0];
-    const color = ELEMENTS[el].color;
-    const melee = hero.range < 170;
     hero.attackAnim = 0.32;
     hero.cooldowns.attack = 1 / Math.max(0.4, hero.atkSpeed);
-    const target = this.nearestEnemy(hero.x, hero.y, hero.range * 1.25);
-    if (melee) {
-      hero.facing = target ? (target.x >= hero.x ? 1 : -1) : hero.facing;
-      const reach = hero.range * 0.9;
-      let hitAny = false;
-      for (const e of this.enemies) {
-        if (e.dead) continue;
-        const dx = e.x - hero.x;
-        const dy = Math.abs(e.y - hero.y);
-        if (dx * hero.facing >= -14 && Math.abs(dx) < reach && dy < 64) {
-          this.damageEnemy(e, hero.atk * (manual ? 1 : 0.85), el, true);
-          hitAny = true;
+    const atk = this.atkOf(hero);
+    const dmgMult = manual ? 1 : 0.85;
+    const target = this.nearestEnemy(hero.x, hero.y, hero.range * 1.35);
+    if (target) hero.facing = target.x >= hero.x ? 1 : -1;
+    switch (this.archetype(hero)) {
+      case 'shooter':
+        this.attackShooter(hero, atk, dmgMult, target);
+        break;
+      case 'thrower':
+        this.attackThrower(hero, atk, dmgMult, target);
+        break;
+      case 'melee':
+        this.attackMelee(hero, atk, dmgMult);
+        break;
+      case 'artillery':
+        this.attackArtillery(hero, atk, dmgMult, target);
+        break;
+      case 'caster':
+        this.attackCaster(hero, atk, dmgMult, target);
+        break;
+    }
+  }
+
+  /** Tiradores (Alise, Dhan, Nova): retroceso por disparo y proyectiles propios */
+  private attackShooter(hero: HeroRuntime, atk: number, dmgMult: number, target: EnemyRuntime | null): void {
+    const aim = this.aimAt(hero, target);
+    const mx = hero.x + hero.facing * 24;
+    const id = hero.def.id;
+    if (id === 'dhan') {
+      // Desert Eagle duales: disparos alternos de fuego, luz y oscuridad
+      const cycle: ElementId[] = ['fire', 'light', 'dark'];
+      const el = cycle[hero.shotCycle % 3];
+      const gunUp = hero.shotCycle % 2 === 0;
+      this.spawnProjectile(hero, mx, hero.y - (gunUp ? 50 : 38), Math.cos(aim) * 620, Math.sin(aim) * 620,
+        atk * dmgMult, el, ELEMENTS[el].color, 1, false, 'bullet');
+      hero.shotCycle += 1;
+      hero.recoil = 0.16;
+      hero.x -= hero.facing * 5;
+      this.particles.push({ x: mx + hero.facing * 8, y: hero.y - (gunUp ? 50 : 38), vx: 0, vy: 0,
+        life: 0.12, maxLife: 0.12, size: 11, color: ELEMENTS[el].color, gravity: 0, kind: 'spark' });
+    } else if (id === 'nova') {
+      // rayos oscuros de alta velocidad que perforan a los demonios
+      this.spawnProjectile(hero, mx, hero.y - 44, Math.cos(aim) * 920, Math.sin(aim) * 920,
+        atk * dmgMult * 0.78, 'dark', ELEMENTS.dark.color, 3, false, 'ray');
+      hero.recoil = 0.2;
+      hero.x -= hero.facing * 7;
+      this.particles.push({ x: mx + hero.facing * 12, y: hero.y - 44, vx: 0, vy: 0,
+        life: 0.14, maxLife: 0.14, size: 13, color: ELEMENTS.dark.color, gravity: 0, kind: 'spark' });
+    } else {
+      // Alise: ráfagas de proyectiles de fuego (cada 3º disparo es triple)
+      const shots = hero.shotCycle % 3 === 2 ? 3 : 1;
+      for (let i = 0; i < shots; i++) {
+        const spread = (i - (shots - 1) / 2) * 0.09;
+        this.spawnProjectile(hero, mx, hero.y - 44, Math.cos(aim + spread) * 610, Math.sin(aim + spread) * 610,
+          atk * dmgMult * (shots > 1 ? 0.6 : 1), 'fire', ELEMENTS.fire.color, 1, false, 'bullet');
+      }
+      hero.shotCycle += 1;
+      hero.recoil = 0.16;
+      hero.x -= hero.facing * 6;
+      this.particles.push({ x: mx + hero.facing * 10, y: hero.y - 44, vx: 0, vy: 0,
+        life: 0.12, maxLife: 0.12, size: 12, color: ELEMENTS.fire.color, gravity: 0, kind: 'spark' });
+    }
+    if (target) this.onHeroHitLanded(hero, true);
+  }
+
+  /** Arrojadizos (Aria, Alucia): giro rápido al lanzar */
+  private attackThrower(hero: HeroRuntime, atk: number, dmgMult: number, target: EnemyRuntime | null): void {
+    const aim = this.aimAt(hero, target, 46);
+    const mx = hero.x + hero.facing * 18;
+    const my = hero.y - 46;
+    hero.spin = 0.28;
+    if (hero.def.id === 'aria') {
+      // abanico de shurikens de hielo que ralentizan
+      for (let i = -1; i <= 1; i++) {
+        const a = aim + i * 0.17;
+        const p = this.spawnProjectile(hero, mx, my, Math.cos(a) * 520, Math.sin(a) * 520,
+          atk * dmgMult * 0.58, 'ice', ELEMENTS.ice.color, 1, false, 'shuriken');
+        p.slowHit = 1.4;
+        p.spinR = 14;
+      }
+    } else {
+      // naipes cargados de fuego y trueno que rebotan y explotan
+      const el: ElementId = hero.shotCycle % 2 === 0 ? 'fire' : 'lightning';
+      const p = this.spawnProjectile(hero, mx, my, Math.cos(aim) * 470, Math.min(-120, Math.sin(aim) * 470),
+        atk * dmgMult * 0.9, el, ELEMENTS[el].color, 1, false, 'card');
+      p.grav = 300;
+      p.bounce = 1;
+      p.explode = 62;
+      p.spinR = 17;
+      hero.shotCycle += 1;
+    }
+    if (target) this.onHeroHitLanded(hero, true);
+  }
+
+  /** Cuerpo a cuerpo ágil (Erian, Elian, Seres): lunge al atacar */
+  private attackMelee(hero: HeroRuntime, atk: number, dmgMult: number): void {
+    const id = hero.def.id;
+    const el = hero.def.elements[0];
+    const color = ELEMENTS[el].color;
+    // impulso hacia adelante (lunge / dash de ataque)
+    hero.x = Math.max(CORE_X + 34, Math.min(WORLD_W - 40, hero.x + hero.facing * 30));
+    const reach = hero.range * 1.1;
+    let hitAny = false;
+    for (const e of this.enemies) {
+      if (e.dead) continue;
+      const dx = e.x - hero.x;
+      const dy = Math.abs(e.y - hero.y);
+      if (dx * hero.facing >= -14 && Math.abs(dx) < reach && dy < 66) {
+        this.damageEnemy(e, atk * dmgMult, el, true);
+        hitAny = true;
+        if (id === 'erian') {
+          // chispas eléctricas de los puños
+          this.burstParticles(e.x, e.y - 30, 5, ELEMENTS.lightning.color, 'spark');
+          if (Math.random() < 0.3) e.stun = Math.max(e.stun, 0.5);
         }
       }
-      this.particles.push({
-        x: hero.x + hero.facing * reach * 0.7, y: hero.y - 34,
-        vx: 0, vy: 0, life: 0.22, maxLife: 0.22, size: 26,
-        color, gravity: 0, kind: 'slash', angle: hero.facing === 1 ? 0 : Math.PI,
-      });
-      if (hitAny) this.onHeroHitLanded(hero);
-    } else {
-      hero.facing = target ? (target.x >= hero.x ? 1 : -1) : hero.facing;
-      const aim = target
-        ? Math.atan2(target.y - 30 - (hero.y - 40), target.x - hero.x)
-        : hero.facing === 1 ? 0 : Math.PI;
-      this.spawnProjectile(hero, hero.x + hero.facing * 22, hero.y - 42,
-        Math.cos(aim) * 560, Math.sin(aim) * 560,
-        hero.atk * (manual ? 1 : 0.85), el, color, hero.def.id === 'dhan' ? 2 : 1);
-      if (target) this.onHeroHitLanded(hero, true);
     }
+    if (id === 'elian') {
+      // corte amplio de espada de luz (dos arcos cruzados)
+      for (const tilt of [0, Math.PI]) {
+        this.particles.push({
+          x: hero.x + hero.facing * reach * 0.62, y: hero.y - 34 + tilt * 6,
+          vx: 0, vy: 0, life: 0.22, maxLife: 0.22, size: 36,
+          color: ELEMENTS.light.color, gravity: 0, kind: 'slash',
+          angle: (hero.facing === 1 ? 0 : Math.PI) + tilt,
+        });
+      }
+    } else if (id === 'seres') {
+      // estocada de lanza: onda de luz u oscuridad alterna
+      const waveEl: ElementId = hero.shotCycle % 2 === 0 ? 'light' : 'dark';
+      const wave = this.spawnProjectile(hero, hero.x + hero.facing * 30, hero.y - 40,
+        hero.facing * 430, 0, atk * dmgMult * 0.55, waveEl, ELEMENTS[waveEl].color, 2, false, 'wave');
+      void wave;
+      hero.shotCycle += 1;
+      this.particles.push({
+        x: hero.x + hero.facing * reach * 0.7, y: hero.y - 40, vx: 0, vy: 0,
+        life: 0.2, maxLife: 0.2, size: 20, color, gravity: 0, kind: 'slash', angle: 0,
+      });
+      // imagen fantasma del impulso
+      this.pushGhost(hero);
+    } else {
+      this.particles.push({
+        x: hero.x + hero.facing * reach * 0.7, y: hero.y - 34, vx: 0, vy: 0,
+        life: 0.22, maxLife: 0.22, size: 26, color, gravity: 0, kind: 'slash',
+        angle: hero.facing === 1 ? 0 : Math.PI,
+      });
+    }
+    if (hitAny) this.onHeroHitLanded(hero);
+  }
+
+  /** Artillería (Yuri): retroceso fuerte y granadas parabólicas que explotan */
+  private attackArtillery(hero: HeroRuntime, atk: number, dmgMult: number, target: EnemyRuntime | null): void {
+    const el: ElementId = hero.shotCycle % 2 === 0 ? 'earth' : 'fire';
+    const aim = this.aimAt(hero, target, 50);
+    const p = this.spawnProjectile(hero, hero.x + hero.facing * 26, hero.y - 50,
+      Math.cos(aim) * 430, Math.min(-140, Math.sin(aim) * 430 - 60),
+      atk * dmgMult, el, ELEMENTS[el].color, 0, false, 'grenade');
+    p.grav = 660;
+    p.explode = 80;
+    p.life = 3;
+    hero.shotCycle += 1;
+    // retroceso fuerte
+    hero.recoil = 0.3;
+    hero.x -= hero.facing * 16;
+    this.shake = Math.max(this.shake, 3);
+    for (let i = 0; i < 4; i++) {
+      this.particles.push({
+        x: hero.x + hero.facing * 26, y: hero.y - 50, vx: -hero.facing * (30 + Math.random() * 50),
+        vy: -20 - Math.random() * 40, life: 0.5, maxLife: 0.5, size: 7 + Math.random() * 5,
+        color: '#cfd6e8', gravity: -30, kind: 'smoke',
+      });
+    }
+    if (target) this.onHeroHitLanded(hero, true);
+  }
+
+  /** Invocadores y grimorios (Lucia, Jauren, Mercireless): levitación al castear */
+  private attackCaster(hero: HeroRuntime, atk: number, dmgMult: number, target: EnemyRuntime | null): void {
+    const id = hero.def.id;
+    // levitación ligera con aura mágica
+    hero.castT = 0.55;
+    this.particles.push({
+      x: hero.x, y: hero.y - 4, vx: 0, vy: 0, life: 0.5, maxLife: 0.5, size: 24,
+      color: ELEMENTS[hero.def.elements[0]].color, gravity: 0, kind: 'arcane', spin: 5,
+    });
+    const aim = this.aimAt(hero, target);
+    const mx = hero.x + hero.facing * 20;
+    const my = hero.y - 46;
+    if (id === 'lucia') {
+      // rayos de plasma perforantes; cada 3º cast invoca un dron aliado
+      const p = this.spawnProjectile(hero, mx, my, Math.cos(aim) * 700, Math.sin(aim) * 700,
+        atk * dmgMult * 0.85, 'summon', ELEMENTS.summon.color, 2, false, 'ray');
+      void p;
+      if (hero.shotCycle % 3 === 1) {
+        this.summons.push({
+          x: hero.x + hero.facing * 36, y: hero.y - 64, life: 7, maxLife: 7,
+          damage: atk * 0.5, attackCd: 0.7, color: ELEMENTS.summon.color,
+          element: 'summon', owner: hero.def.id,
+        });
+        this.burstParticles(mx, my, 8, ELEMENTS.summon.color, 'spark');
+      }
+    } else if (id === 'jauren') {
+      // apertura del grimorio: orbe oscuro que devora
+      const p = this.spawnProjectile(hero, mx, my, Math.cos(aim) * 380, Math.sin(aim) * 380,
+        atk * dmgMult * 1.05, 'dark', ELEMENTS.dark.color, 1, false, 'orb');
+      void p;
+      this.burstParticles(mx, my, 6, ELEMENTS.dark.color, 'spark');
+    } else {
+      // Mercireless: círculos arcanos de veneno, fuego y aire
+      const cycle: ElementId[] = ['poison', 'fire', 'wind'];
+      const el = cycle[hero.shotCycle % 3];
+      const p = this.spawnProjectile(hero, mx, my, Math.cos(aim) * 480, Math.sin(aim) * 480,
+        atk * dmgMult * 0.8, el, ELEMENTS[el].color, 1, false, 'orb');
+      p.dotHit = atk * 0.24;
+      hero.shotCycle += 1;
+      this.burstParticles(mx, my, 7, ELEMENTS[el].color, 'spark');
+    }
+    if (target) this.onHeroHitLanded(hero, true);
+  }
+
+  /** Añade una imagen fantasma detrás del héroe (esquiva/impulso) */
+  private pushGhost(hero: HeroRuntime): void {
+    const art = this.arts.get(`official|${hero.def.id}`)
+      ?? this.arts.get(`body|${hero.def.id}`)
+      ?? null;
+    this.ghosts.push({
+      x: hero.x, y: hero.y, facing: hero.facing, t: 0,
+      color: ELEMENTS[hero.def.elements[0]].color, art,
+    });
   }
 
   private onHeroHitLanded(hero: HeroRuntime, projectile = false): void {
@@ -715,16 +1013,65 @@ export class GameEngine {
   private skillNova(hero: HeroRuntime, mult: number): void {
     const el = hero.def.elements[0];
     const color = ELEMENTS[el].color;
+    const atk = this.atkOf(hero);
     this.particles.push({
       x: hero.x, y: hero.y - 34, vx: 0, vy: 0, life: 0.5, maxLife: 0.5,
       size: 90 * mult, color, gravity: 0, kind: 'ring',
     });
+    this.particles.push({
+      x: hero.x, y: hero.y - 34, vx: 0, vy: 0, life: 0.45, maxLife: 0.45,
+      size: 30 * mult, color, gravity: 0, kind: 'arcane', spin: 6,
+    });
     this.burstParticles(hero.x, hero.y - 34, 16, color, 'spark');
+    const arch = this.archetype(hero);
     for (const e of this.enemies) {
       if (e.dead) continue;
       if (Math.abs(e.x - hero.x) < 150 * mult && Math.abs(e.y - hero.y) < 110) {
-        this.damageEnemy(e, hero.atk * 1.9, el, true);
-        if (hero.def.role === 'vanguard') e.slow = 1.6;
+        this.damageEnemy(e, atk * 1.9, el, true);
+        if (arch === 'melee') e.slow = Math.max(e.slow, 1.2);
+        if (hero.def.role === 'vanguard') e.slow = Math.max(e.slow, 1.6);
+        if (hero.def.id === 'mercireless') e.dot = { dps: atk * 0.3, time: 3 };
+        if (hero.def.id === 'erian') {
+          e.stun = Math.max(e.stun, 0.7);
+          this.burstParticles(e.x, e.y - 30, 4, ELEMENTS.lightning.color, 'spark');
+        }
+        if (hero.def.id === 'alucia') {
+          // estallido de naipes en área
+          this.explosionAt(e.x, e.y - 24, 40, color);
+        }
+      }
+    }
+    // sabor propio por héroe
+    if (hero.def.id === 'lucia') {
+      this.summons.push({
+        x: hero.x + 30, y: hero.y - 58, life: 6, maxLife: 6,
+        damage: atk * 0.55, attackCd: 0.6, color: ELEMENTS.summon.color,
+        element: 'summon', owner: hero.def.id,
+      });
+    } else if (hero.def.id === 'jauren') {
+      for (let i = 0; i < 2; i++) {
+        const p = this.spawnProjectile(hero, hero.x, hero.y - 44,
+          (i === 0 ? 1 : -1) * 340, -160, atk * 0.7, 'dark', ELEMENTS.dark.color, 1, false, 'orb');
+        void p;
+      }
+    } else if (hero.def.id === 'yuri') {
+      // mortero táctico: 3 granadas parabólicas al frente
+      for (let i = 0; i < 3; i++) {
+        const dist = 140 + i * 90;
+        const tx = Math.max(CORE_X + 60, Math.min(WORLD_W - 30, hero.x + hero.facing * dist));
+        const p = this.spawnProjectile(hero, hero.x, hero.y - 52,
+          (tx - hero.x) / 1.1, -380, atk * 0.8, hero.def.elements[i % 2],
+          ELEMENTS[hero.def.elements[i % 2]].color, 0, false, 'grenade');
+        p.grav = 660;
+        p.explode = 84;
+      }
+    } else if (arch === 'shooter') {
+      // ráfaga frontal acelerada
+      for (let i = 0; i < 4; i++) {
+        const aim = this.aimAt(hero, this.nearestEnemy(hero.x, hero.y, 1e9)) + (i - 1.5) * 0.12;
+        this.spawnProjectile(hero, hero.x + hero.facing * 22, hero.y - 44,
+          Math.cos(aim) * 700, Math.sin(aim) * 700, atk * 0.55, el, color, 1, false,
+          hero.def.id === 'nova' ? 'ray' : 'bullet');
       }
     }
     this.shake = Math.max(this.shake, 5);
@@ -733,16 +1080,32 @@ export class GameEngine {
   private skillVolley(hero: HeroRuntime): void {
     const el = hero.def.elements[0];
     const color = ELEMENTS[el].color;
-    const n = hero.def.role === 'artillery' ? 7 : 5;
+    const atk = this.atkOf(hero);
+    const arch = this.archetype(hero);
+    const n = arch === 'artillery' ? 7 : arch === 'thrower' ? 6 : 5;
+    const kind: Projectile['kind'] =
+      hero.def.id === 'aria' ? 'shuriken'
+      : hero.def.id === 'alucia' ? 'card'
+      : arch === 'artillery' ? 'grenade'
+      : hero.def.id === 'nova' ? 'ray'
+      : hero.def.id === 'jauren' || hero.def.id === 'mercireless' || hero.def.id === 'lucia' ? 'orb'
+      : 'bullet';
     for (let i = 0; i < n; i++) {
       const spread = (i - (n - 1) / 2) * 0.14;
       const target = this.nearestEnemy(hero.x, hero.y, 1e9);
       const aim = target
-        ? Math.atan2(target.y - 26 - (hero.y - 40), target.x - hero.x) + spread
+        ? Math.atan2(target.y - 26 - (hero.y - 44), target.x - hero.x) + spread
         : (hero.facing === 1 ? 0 : Math.PI) + spread;
-      this.spawnProjectile(hero, hero.x + hero.facing * 20, hero.y - 44,
-        Math.cos(aim) * 480, Math.sin(aim) * 480, hero.atk * 0.9, el, color, 1);
+      const p = this.spawnProjectile(hero, hero.x + hero.facing * 20, hero.y - 44,
+        Math.cos(aim) * 480, Math.sin(aim) * 480, atk * 0.9, el, color, 1, false, kind);
+      if (kind === 'shuriken') { p.slowHit = 1.4; p.spinR = 14; }
+      if (kind === 'card') { p.grav = 240; p.bounce = 1; p.explode = 58; p.spinR = 17; }
+      if (kind === 'grenade') { p.grav = 620; p.explode = 76; }
+      if (kind === 'orb' && hero.def.id === 'mercireless') p.dotHit = atk * 0.22;
+      if (kind === 'orb' && hero.def.id === 'lucia') p.element = 'summon';
     }
+    if (arch === 'thrower') hero.spin = 0.28;
+    if (arch === 'caster') hero.castT = 0.55;
   }
 
   // -------------------------------------------------------------- update
@@ -755,15 +1118,24 @@ export class GameEngine {
       this.hitStop -= dt;
       dt *= 0.25;
     }
-    // cámara lenta durante el arranque de la cinemática de Descent Skill
+    // Cut-In del Burst: congelación temporal del fondo durante TODO el close-up;
+    // la explosión elemental masiva estalla justo al terminar.
     if (this.cine) {
       this.cine.t += dt;
       if (this.cine.t >= this.cine.dur) {
         this.cine = null;
-      } else if (this.cine.t < 0.5) {
-        dt *= 0.18;
+        if (this.pendingBurst) {
+          const fn = this.pendingBurst;
+          this.pendingBurst = null;
+          fn();
+        }
+      } else {
+        dt *= 0.12;
       }
     }
+    // imágenes fantasma de la esquiva
+    for (const g of this.ghosts) g.t += dt;
+    this.ghosts = this.ghosts.filter((g) => g.t < 0.38);
     this.time += dt;
     if (this.comboT > 0) {
       this.comboT -= dt;
@@ -828,6 +1200,11 @@ export class GameEngine {
     for (let i = 0; i < this.heroes.length; i++) {
       const h = this.heroes[i];
       h.anim += dt;
+      h.landT += dt;
+      h.castT = Math.max(0, h.castT - dt);
+      h.auraT = Math.max(0, h.auraT - dt);
+      h.spin = Math.max(0, h.spin - dt);
+      h.recoil = Math.max(0, h.recoil - dt * 1.7);
       if (!h.alive) {
         h.respawn -= dt;
         if (h.respawn <= 0) {
@@ -855,6 +1232,7 @@ export class GameEngine {
       if (h.buffTime <= 0) h.buffMult = 1;
       // física de plataformas multi-piso (estilo Grand Chase)
       const prevY = h.y;
+      const wasGrounded = h.grounded;
       if (!h.grounded) {
         h.vy += GRAVITY * dt;
         h.y += h.vy * dt;
@@ -886,8 +1264,42 @@ export class GameEngine {
           h.onPlatform = -1;
         }
       }
+      // aterrizaje: compresión leve + polvo
+      if (!wasGrounded && h.grounded) {
+        h.landT = 0;
+        for (let k = 0; k < 5; k++) {
+          this.particles.push({
+            x: h.x + (Math.random() - 0.5) * 22, y: h.y - 2,
+            vx: (Math.random() - 0.5) * 90, vy: -20 - Math.random() * 30,
+            life: 0.4, maxLife: 0.4, size: 3 + Math.random() * 3,
+            color: 'rgba(210,200,230,0.8)', gravity: 160, kind: 'smoke',
+          });
+        }
+      }
       h.dropTimer = Math.max(0, h.dropTimer - dt);
       h.dodgeTime = h.dodgeTime >= 0 ? h.dodgeTime + dt : -1;
+
+      // estela elemental al correr / durante el aura del Burst
+      h.trailT -= dt;
+      const elColor = ELEMENTS[h.def.elements[0]].color;
+      const trailOn = (Math.abs(h.vx) > 46 && h.grounded) || h.auraT > 0;
+      if (trailOn && h.trailT <= 0) {
+        h.trailT = 0.07;
+        this.particles.push({
+          x: h.x - Math.sign(h.vx || h.facing) * 8, y: h.y - 10 - Math.random() * 22,
+          vx: -(h.vx || h.facing * 60) * 0.16, vy: -26 - Math.random() * 30,
+          life: 0.42, maxLife: 0.42, size: 2.6 + Math.random() * 2.4,
+          color: elColor, gravity: -40, kind: 'spark',
+        });
+      }
+      // imágenes fantasma durante la esquiva (ESQ)
+      if (h.iframe > 0.14) {
+        this.ghostT -= dt;
+        if (this.ghostT <= 0) {
+          this.ghostT = 0.05;
+          this.pushGhost(h);
+        }
+      }
 
       if (i === this.activeIdx) {
         this.controlActive(h, dt);
@@ -904,7 +1316,7 @@ export class GameEngine {
   private dodgeCdValue = 0;
 
   private controlActive(h: HeroRuntime, dt: number): void {
-    const speed = h.speed * h.buffMult;
+    const speed = h.speed * h.buffMult * (h.auraT > 0 ? 1.3 : 1);
     let jx = this.joystick.x;
     let jy = this.joystick.y;
     const idle = !this.joystick.active && Math.abs(jx) + Math.abs(jy) < 0.05;
@@ -926,6 +1338,8 @@ export class GameEngine {
           this.dropDown();
         }
         if (dist <= h.range * 1.05 && h.cooldowns.attack <= 0) this.performAttack(h, false);
+        // autonomía: esquivar automáticamente el golpe inminente
+        this.tryAutoDodge(h);
       } else if (this.waveState === 'fighting' || this.waveState === 'banner') {
         const gx = this.portalX;
         if (h.x < gx - 60) jx = 1;
@@ -964,11 +1378,28 @@ export class GameEngine {
     if (h.iframe > DODGE_IFRAME * 0.4) h.x += h.vx * dt * 1.8;
   }
 
+  /** Esquiva automática ante un golpe inminente (AUTO MOVE y aliados IA) */
+  private tryAutoDodge(h: HeroRuntime): void {
+    if (h.iframe > 0 || !h.grounded) return;
+    for (const e of this.enemies) {
+      if (e.dead || e.attackCd > 0.3) continue;
+      if (Math.hypot(e.x - h.x, e.y - h.y) < e.range + 34) {
+        // deslizamiento evasivo con imágenes fantasma
+        h.iframe = DODGE_IFRAME * 0.8;
+        h.dodgeTime = 0;
+        h.flash = 0.4;
+        h.x += (Math.random() < 0.5 ? -1 : 1) * 34;
+        this.burstParticles(h.x, h.y - 30, 6, '#bfe8ff', 'spark');
+        return;
+      }
+    }
+  }
+
   private controlAlly(h: HeroRuntime, index: number, dt: number): void {
     const active = this.active();
     const followX = Math.max(CORE_X + 50, active.x - 88 - index * 74);
     const dx = followX - h.x;
-    const speed = h.speed * 0.92;
+    const speed = h.speed * 0.92 * (h.auraT > 0 ? 1.3 : 1);
     const target = this.nearestEnemy(h.x, h.y, 330);
     let moving = false;
     const climb = (ex: number, ey: number) => {
@@ -990,17 +1421,21 @@ export class GameEngine {
       climb(ex, ey);
       h.facing = ex >= 0 ? 1 : -1;
       if (dist < h.range * 1.1 && h.cooldowns.attack <= 0) this.performAttack(h, false);
-      // burst automático de aliados
+      // autonomía IA: esquivar el golpe inminente
+      this.tryAutoDodge(h);
+      // burst automático de aliados (con aura de 6s y explosión elemental)
       if (h.burstCharge >= 100) {
         h.burstCharge = 0;
-        this.burstParticles(h.x, h.y - 40, 18, ELEMENTS[h.def.elements[0]].color, 'spark');
+        const color = ELEMENTS[h.def.elements[0]].color;
+        h.auraT = 6;
+        this.explosionAt(h.x, h.y - 36, 150, color);
         this.particles.push({
           x: h.x, y: h.y - 36, vx: 0, vy: 0, life: 0.55, maxLife: 0.55,
-          size: 70, color: ELEMENTS[h.def.elements[0]].color, gravity: 0, kind: 'ring',
+          size: 70, color, gravity: 0, kind: 'ring',
         });
         for (const e of this.enemies) {
           if (!e.dead && Math.abs(e.x - h.x) < 170 && Math.abs(e.y - h.y) < 150) {
-            this.damageEnemy(e, h.atk * 2.4, h.def.elements[0], true);
+            this.damageEnemy(e, this.atkOf(h) * 2.4, h.def.elements[0], true);
           }
         }
       }
@@ -1104,16 +1539,12 @@ export class GameEngine {
             const aim = Math.atan2(target.y - 34 - e.y + 24, target.x - e.x);
             this.spawnProjectile(null, e.x, e.y - 26, Math.cos(aim) * 320, Math.sin(aim) * 320,
               e.atk, e.element, ELEMENTS[e.element].color, 0, true);
+          } else if (target.dodgeTime >= 0 && target.dodgeTime < PERFECT_PARRY_WINDOW) {
+            // Parry perfecto: aturde al demonio y recarga el Burst
+            e.stun = 2.2;
+            this.parryFlash(target);
           } else {
-            if (target.dodgeTime >= 0 && target.dodgeTime < PERFECT_PARRY_WINDOW) {
-              e.stun = 2.2;
-              target.iframe = 0.5;
-              this.floatText(target.x, target.y - 84, '¡PARRY!', '#ffd166', true);
-              this.pushEvent({ type: 'toast', text: 'Perfect Parry' });
-              this.shake = 8;
-            } else {
-              this.damageHero(target, e.atk);
-            }
+            this.damageHero(target, e.atk);
           }
         }
       } else {
@@ -1146,22 +1577,49 @@ export class GameEngine {
       p.life -= dt;
       p.trail.push({ x: p.x, y: p.y });
       if (p.trail.length > 6) p.trail.shift();
+      if (p.grav) p.vy += p.grav * dt;
       p.x += p.vx * dt;
       p.y += p.vy * dt;
+      // rebote contra el suelo (naipes de Alucia)
+      if (p.bounce && p.bounce > 0 && p.y > GROUND_Y - 6 && p.vy > 0) {
+        p.bounce -= 1;
+        p.vy = -Math.abs(p.vy) * 0.72;
+        p.y = GROUND_Y - 6;
+        this.burstParticles(p.x, p.y, 5, p.color, 'spark');
+      }
       if (p.owner === 'hero') {
         for (const e of this.enemies) {
           if (e.dead || p.pierce < 0) continue;
           if (Math.hypot(e.x - p.x, (e.y - 26 - p.y)) < e.size * 0.9 + p.radius) {
             this.damageEnemy(e, p.damage, p.element, true);
+            if (p.slowHit) e.slow = Math.max(e.slow, p.slowHit);
+            if (p.dotHit) e.dot = { dps: p.dotHit, time: 3 };
             p.pierce -= 1;
             this.burstParticles(p.x, p.y, 4, p.color, 'spark');
-            if (p.pierce < 0) p.life = 0;
+            if (p.explode) {
+              // explosión de área al impactar (granadas y naipes)
+              this.explosionAt(p.x, p.y, p.explode, p.color);
+              for (const e2 of this.enemies) {
+                if (e2.dead) continue;
+                if (Math.hypot(e2.x - p.x, (e2.y - 26 - p.y)) < p.explode) {
+                  if (e2 !== e) this.damageEnemy(e2, p.damage * 0.6, p.element, false);
+                }
+              }
+              p.life = 0;
+            }
+            if (p.pierce < 0 && !p.explode) p.life = 0;
           }
         }
       } else {
         for (const h of this.heroes) {
           if (!h.alive) continue;
           if (Math.hypot(h.x - p.x, h.y - 40 - p.y) < 26) {
+            // Parry perfecto también contra proyectiles
+            if (h.dodgeTime >= 0 && h.dodgeTime < PERFECT_PARRY_WINDOW) {
+              p.life = 0;
+              this.parryFlash(h);
+              break;
+            }
             this.damageHero(h, p.damage);
             p.life = 0;
           }
@@ -1169,6 +1627,16 @@ export class GameEngine {
         if (p.x < CORE_X + 40) {
           this.damageCore(p.damage * 0.8);
           p.life = 0;
+        }
+      }
+      // granadas y naipes explotan al expirar
+      if (p.life <= 0 && p.explode && p.owner === 'hero') {
+        this.explosionAt(p.x, p.y, p.explode, p.color);
+        for (const e of this.enemies) {
+          if (e.dead) continue;
+          if (Math.hypot(e.x - p.x, (e.y - 26 - p.y)) < p.explode) {
+            this.damageEnemy(e, p.damage * 0.6, p.element, false);
+          }
         }
       }
       if (p.x < 0 || p.x > WORLD_W || p.y < -40 || p.y > VIEW_H + 40) p.life = 0;
@@ -1226,12 +1694,25 @@ export class GameEngine {
 
     // profundidad: orden por Y
     const drawables: Array<{ y: number; draw: () => void }> = [];
+    // imágenes fantasma de la esquiva (detrás de todo)
+    for (const g of this.ghosts) {
+      drawables.push({
+        y: g.y - 1,
+        draw: () => drawHeroGhost(ctx, g),
+      });
+    }
     for (let i = 0; i < this.heroes.length; i++) {
       const h = this.heroes[i];
       if (!h.alive) continue;
       const skin = this.opts.skinIds?.[i] ?? 'base';
-      const bodyArt = this.arts.get(`body|${h.def.id}`) ?? this.arts.get(heroArtKey(h.def.id, skin)) ?? null;
-      const atkArt = this.atkArts.get(h.def.id) ?? null;
+      // cadena de arte: elenco oficial → cuerpo IA → retrato
+      const official = this.arts.get(`official|${h.def.id}`) ?? null;
+      const bodyArt = official
+        ?? this.arts.get(`body|${h.def.id}`)
+        ?? this.arts.get(heroArtKey(h.def.id, skin))
+        ?? null;
+      // con arte oficial, la acción se expresa con movimiento (sin pose IA)
+      const atkArt = official ? null : this.atkArts.get(h.def.id) ?? null;
       const sortY = h.y + (i === this.activeIdx ? 28 : 0);
       drawables.push({ y: sortY, draw: () => drawHeroSprite(ctx, h, t, bodyArt, atkArt, i === this.activeIdx) });
     }
@@ -1275,13 +1756,15 @@ export class GameEngine {
       ctx.restore();
     }
 
-    // cinemática de Descent Skill por encima de todo
+    // Cut-In del Burst por encima de todo
     if (this.cine) {
       const skin = this.opts.skinIds?.[this.activeIdx] ?? 'base';
       const art = this.arts.get(this.cine.artKey)
+        ?? this.arts.get(`body|${this.active().def.id}`)
         ?? this.arts.get(heroArtKey(this.active().def.id, skin))
         ?? null;
-      drawDescentCinematic(ctx, this.cine, art);
+      const face = this.faces.get(this.active().def.id) ?? null;
+      drawDescentCinematic(ctx, this.cine, art, face);
     }
   }
 

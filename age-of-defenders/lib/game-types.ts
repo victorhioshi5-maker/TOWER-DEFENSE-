@@ -50,6 +50,20 @@ export interface HeroRuntime {
   dropTimer: number;
   /** Retardo del joystick para saltar/bajar con el eje vertical */
   joyLatch: number;
+  /** Compresión al aterrizar (0.2s de squash & stretch) */
+  landT: number;
+  /** Levitación al conjurar (arcanistas/invocadores) */
+  castT: number;
+  /** Aura persistente post-Burst (8s: +velocidad y +daño) */
+  auraT: number;
+  /** Giro rápido al lanzar (arrojadizos) */
+  spin: number;
+  /** Retroceso visual/físico del disparo (tiradores/artillera) */
+  recoil: number;
+  /** Ciclo de disparo alterno (Dhan: fuego/luz/oscuridad, Alucia: fuego/trueno) */
+  shotCycle: number;
+  /** Acumulador de la estela elemental al correr */
+  trailT: number;
 }
 
 export interface EnemyRuntime {
@@ -97,6 +111,20 @@ export interface Projectile {
   owner: 'hero' | 'enemy';
   pierce: number;
   trail: Array<{ x: number; y: number }>;
+  /** Gravedad aplicada (granadas parabólicas de Yuri) */
+  grav?: number;
+  /** Rebotes restantes contra el suelo (naipes de Alucia) */
+  bounce?: number;
+  /** Radio de explosión al impactar o expirar */
+  explode?: number;
+  /** Ralentización aplicada al enemigo golpeado (shurikens de Aria) */
+  slowHit?: number;
+  /** Veneno aplicado al enemigo golpeado (Mercireless) */
+  dotHit?: number;
+  /** Variante de dibujo: bala, shuriken, naipe, granada, rayo, orbe */
+  kind?: 'bullet' | 'shuriken' | 'card' | 'grenade' | 'ray' | 'orb' | 'wave';
+  /** Girar al volar (shuriken/naipes) */
+  spinR?: number;
 }
 
 export interface Particle {
@@ -109,9 +137,11 @@ export interface Particle {
   size: number;
   color: string;
   gravity: number;
-  kind: 'spark' | 'ring' | 'text' | 'smoke' | 'slash';
+  kind: 'spark' | 'ring' | 'text' | 'smoke' | 'slash' | 'arcane';
   text?: string;
   angle?: number;
+  /** Giro para partículas arcanas */
+  spin?: number;
 }
 
 export interface Summon {
@@ -187,6 +217,7 @@ export function makeHero(def: HeroDef, palette: Palette, x: number, y: number): 
     attackAnim: 0, hitAnim: 0, alive: true, respawn: 0, nodeIndex: 0,
     grounded: true, groundY: y, iframe: 0, dodgeTime: -1,
     onPlatform: -1, dropTimer: 0, joyLatch: 0,
+    landT: 1, castT: 0, auraT: 0, spin: 0, recoil: 0, shotCycle: 0, trailT: 0,
   };
   recalcHero(hero);
   return hero;

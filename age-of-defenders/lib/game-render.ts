@@ -139,6 +139,16 @@ export function loadBodyArt(heroId: string, pose: '' | '-atk'): Promise<HTMLCanv
   return loadPlain(`/assets/characters/body/${heroId}${pose}.png`, `body|${heroId}${pose}`);
 }
 
+/** Sprite OFICIAL del elenco (ranura de imagen por personaje; color elemental si falta). */
+export function loadOfficialArt(heroId: string): Promise<HTMLCanvasElement | null> {
+  return loadPlain(`/assets/characters/official/${heroId}.png`, `official|${heroId}`);
+}
+
+/** Primer plano del rostro para el Cut-In del Burst. */
+export function loadFaceArt(heroId: string): Promise<HTMLCanvasElement | null> {
+  return loadPlain(`/assets/characters/official/${heroId}-face.png`, `face|${heroId}`);
+}
+
 /** Arte IA de enemigo (si no existe el archivo, el motor dibuja su demonio vectorial). */
 export function loadEnemyArt(defId: string): Promise<HTMLCanvasElement | null> {
   return loadPlain(`/assets/characters/body/enemy-${defId}.png`, `enemy|${defId}`);
@@ -284,6 +294,42 @@ function drawShadow(ctx: CanvasRenderingContext2D, x: number, y: number, w: numb
 
 const HERO_BODY_H = 148;
 
+/** Imagen fantasma de la esquiva / impulso (estela del ESQ) */
+export interface GhostAfterimage {
+  x: number;
+  y: number;
+  facing: 1 | -1;
+  /** Segundos desde que nació el fantasma */
+  t: number;
+  color: string;
+  art: HTMLCanvasElement | null;
+}
+
+export function drawHeroGhost(ctx: CanvasRenderingContext2D, g: GhostAfterimage): void {
+  const life = Math.max(0, 1 - g.t / 0.38);
+  ctx.save();
+  ctx.translate(g.x, g.y);
+  ctx.scale(g.facing, 1);
+  if (g.art) {
+    const ratio = g.art.width / g.art.height;
+    const h = HERO_BODY_H;
+    const w = h * ratio;
+    ctx.globalAlpha = life * 0.42;
+    ctx.filter = `brightness(1.9) saturate(0.6) drop-shadow(0 0 10px ${g.color})`;
+    ctx.drawImage(g.art, -w * 0.5, -h + 2, w, h);
+  } else {
+    // sin arte: silueta de color elemental
+    ctx.globalAlpha = life * 0.4;
+    ctx.fillStyle = g.color;
+    ctx.shadowColor = g.color;
+    ctx.shadowBlur = 14;
+    ctx.beginPath();
+    ctx.ellipse(0, -36, 14, 34, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
 export function drawHeroSprite(
   ctx: CanvasRenderingContext2D,
   hero: HeroRuntime,
@@ -298,11 +344,40 @@ export function drawHeroSprite(
   const attack = Math.max(0, hero.attackAnim);
   const lunging = attack > 0 ? Math.sin(Math.min(1, attack * 3.2) * Math.PI) : 0;
   const inAir = !hero.grounded;
+  // levitación ligera al conjurar (invocadores / grimorios)
+  const castLift = hero.castT > 0 ? Math.sin(Math.min(1, hero.castT / 0.55) * Math.PI) * 9 : 0;
 
   drawShadow(ctx, hero.x, hero.y, 24, hero.grounded ? 0.34 : 0.16);
 
   ctx.save();
-  ctx.translate(hero.x, hero.y + (inAir ? 0 : bob));
+  ctx.translate(hero.x, hero.y + (inAir ? 0 : bob) - castLift);
+
+  // Aura resplandeciente persistente del Burst (8s): +velocidad y +daño
+  if (hero.auraT > 0) {
+    const pulse = 0.6 + Math.sin(t * 7) * 0.4;
+    ctx.save();
+    const fade = Math.min(1, hero.auraT / 1.2);
+    ctx.globalAlpha = 0.4 * pulse * fade;
+    const ag = ctx.createRadialGradient(0, -46, 8, 0, -46, 62);
+    ag.addColorStop(0, `${el.color}aa`);
+    ag.addColorStop(1, `${el.color}00`);
+    ctx.fillStyle = ag;
+    ctx.beginPath();
+    ctx.arc(0, -46, 62, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalAlpha = 0.7 * fade;
+    ctx.strokeStyle = el.color;
+    ctx.lineWidth = 2;
+    ctx.shadowColor = el.color;
+    ctx.shadowBlur = 10;
+    for (let k = 0; k < 3; k++) {
+      const rr = 20 + k * 9 + Math.sin(t * 5 + k * 2) * 3;
+      ctx.beginPath();
+      ctx.ellipse(0, -46, rr * 0.72, rr, t * (1.4 + k * 0.5) + k, 0, Math.PI * 1.35);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
 
   // Aura de Burst listo
   if (hero.burstCharge >= 100) {
@@ -322,16 +397,46 @@ export function drawHeroSprite(
     ctx.restore();
   }
 
+  // círculo mágico al conjurar (arcane casters)
+  if (hero.castT > 0) {
+    ctx.save();
+    ctx.globalAlpha = Math.min(1, hero.castT / 0.3) * 0.8;
+    ctx.strokeStyle = el.color;
+    ctx.shadowColor = el.color;
+    ctx.shadowBlur = 8;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.ellipse(0, 3, 26, 9, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.rotate(t * 6);
+    ctx.beginPath();
+    ctx.rect(-13, -5, 26, 10);
+    ctx.stroke();
+    ctx.restore();
+  }
+
   ctx.scale(hero.facing, 1);
   if (running) ctx.rotate(Math.sin(hero.anim * 12) * 0.045);
   if (inAir) ctx.rotate(Math.max(-0.16, Math.min(0.16, hero.vy * 0.00035)));
   if (lunging > 0) ctx.translate(lunging * 16, -lunging * 4);
+  // retroceso del disparo (tiradores / artillera)
+  if (hero.recoil > 0) ctx.translate(-hero.recoil * 46, 0);
+  // giro rápido al lanzar (arrojadizos)
+  if (hero.spin > 0) {
+    ctx.translate(0, -HERO_BODY_H * 0.52);
+    ctx.rotate((1 - hero.spin / 0.28) * Math.PI * 2);
+    ctx.translate(0, HERO_BODY_H * 0.52);
+  }
 
   const useAtk = attack > 0.08 && Boolean(atkArt);
   const chosen = useAtk ? atkArt : art;
   if (chosen) {
     const ratio = chosen.width / chosen.height;
-    const h = HERO_BODY_H * (useAtk ? 1 + lunging * 0.05 : 1);
+    // compresión al aterrizar (squash & stretch) y estirón en el aire
+    let sy = 1;
+    if (hero.landT < 0.18) sy = 1 - 0.16 * Math.sin((hero.landT / 0.18) * Math.PI);
+    else if (inAir) sy = 1 + Math.min(0.09, Math.abs(hero.vy) * 0.00022);
+    const h = HERO_BODY_H * (useAtk ? 1 + lunging * 0.05 : 1) * sy;
     const w = h * ratio;
     const flash = hero.hitAnim > 0 ? Math.min(1, hero.hitAnim * 4) : 0;
     if (hero.flash > 0 || hero.hitAnim > 0) {
@@ -340,6 +445,7 @@ export function drawHeroSprite(
         : 'brightness(1.7)';
     }
     if (hero.buffTime > 0) ctx.filter = `brightness(1.15) drop-shadow(0 0 8px ${el.color})`;
+    if (hero.auraT > 0) ctx.filter = `drop-shadow(0 0 10px ${el.color}) brightness(1.12)`;
     ctx.drawImage(chosen, -w * 0.5, -h + 2, w, h);
     ctx.filter = 'none';
     if (hero.hitAnim > 0) {
@@ -828,12 +934,14 @@ export function drawProjectileSprite(ctx: CanvasRenderingContext2D, p: Projectil
   ctx.save();
   ctx.translate(p.x, p.y);
   const ang = Math.atan2(p.vy, p.vx);
-  ctx.rotate(ang);
+  const spinning = Boolean(p.spinR);
+  const rot = spinning ? ((p.life * 997) % 6.283) * (p.spinR ?? 1) * 0.7 + ang : ang;
+  ctx.rotate(rot);
   // estela
   ctx.globalAlpha = 0.4;
   ctx.fillStyle = p.color;
   ctx.beginPath();
-  ctx.moveTo(-p.radius * 3.2, 0);
+  ctx.moveTo(-p.radius * (p.kind === 'ray' ? 8 : 3.2), 0);
   ctx.lineTo(0, -p.radius * 0.7);
   ctx.lineTo(0, p.radius * 0.7);
   ctx.closePath();
@@ -841,21 +949,109 @@ export function drawProjectileSprite(ctx: CanvasRenderingContext2D, p: Projectil
   ctx.globalAlpha = 1;
   ctx.shadowColor = p.color;
   ctx.shadowBlur = 10;
-  // naipe (cartas giratorias) vs orbe
-  if (p.element === 'summon') {
-    ctx.fillStyle = '#fff6fa';
-    ctx.fillRect(-p.radius, -p.radius * 1.4, p.radius * 2, p.radius * 2.8);
-    ctx.fillStyle = p.color;
-    ctx.fillRect(-p.radius * 0.7, -p.radius * 1.1, p.radius * 1.4, p.radius * 2.2);
-  } else {
-    ctx.fillStyle = p.color;
-    ctx.beginPath();
-    ctx.arc(0, 0, p.radius, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(255,255,255,0.85)';
-    ctx.beginPath();
-    ctx.arc(-p.radius * 0.25, -p.radius * 0.3, p.radius * 0.4, 0, Math.PI * 2);
-    ctx.fill();
+  switch (p.kind) {
+    case 'shuriken': {
+      // estrella de 4 puntas giratoria (Aria)
+      ctx.fillStyle = '#eaf6ff';
+      ctx.beginPath();
+      for (let i = 0; i < 4; i++) {
+        const a = (i / 4) * Math.PI * 2;
+        ctx.lineTo(Math.cos(a) * p.radius * 2.1, Math.sin(a) * p.radius * 2.1);
+        ctx.lineTo(Math.cos(a + Math.PI / 4) * p.radius * 0.7, Math.sin(a + Math.PI / 4) * p.radius * 0.7);
+      }
+      ctx.closePath();
+      ctx.fill();
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius * 0.6, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+    case 'card': {
+      // naipe cargado (Alucia)
+      ctx.fillStyle = '#fff6fa';
+      roundRect(ctx, -p.radius * 0.9, -p.radius * 1.4, p.radius * 1.8, p.radius * 2.8, 2);
+      ctx.fill();
+      ctx.fillStyle = p.color;
+      roundRect(ctx, -p.radius * 0.62, -p.radius * 1.12, p.radius * 1.24, p.radius * 2.24, 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `700 ${p.radius * 1.2}px serif`;
+      ctx.textAlign = 'center';
+      ctx.fillText(p.element === 'lightning' ? '⚡' : '✦', 0, p.radius * 0.5);
+      break;
+    }
+    case 'grenade': {
+      // granada parabólica (Yuri)
+      ctx.fillStyle = '#3d4436';
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius * 1.15, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = p.color;
+      ctx.fillRect(-p.radius * 1.15, -p.radius * 0.24, p.radius * 2.3, p.radius * 0.48);
+      ctx.fillStyle = Math.sin(p.life * 30) > 0 ? '#ff4d4d' : '#7dffb0';
+      ctx.beginPath();
+      ctx.arc(0, -p.radius * 1.3, p.radius * 0.3, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+    case 'ray': {
+      // rayo de alta velocidad (Nova / Lucia)
+      const g = ctx.createLinearGradient(-p.radius * 9, 0, p.radius * 3, 0);
+      g.addColorStop(0, `${p.color}00`);
+      g.addColorStop(0.7, p.color);
+      g.addColorStop(1, '#ffffff');
+      ctx.fillStyle = g;
+      roundRect(ctx, -p.radius * 9, -p.radius * 0.8, p.radius * 12, p.radius * 1.6, p.radius * 0.8);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(p.radius * 2.2, 0, p.radius * 0.9, 0, Math.PI * 2);
+      ctx.fill();
+      break;
+    }
+    case 'orb': {
+      // orbe mágico (Jauren / Mercireless)
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius * 1.25, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(6,4,12,0.85)';
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius * 0.62, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius * 1.5, ang * 2, ang * 2 + 1.4);
+      ctx.stroke();
+      break;
+    }
+    case 'wave': {
+      // onda cortante de lanza (Seres)
+      ctx.strokeStyle = p.color;
+      ctx.lineWidth = 2.6;
+      ctx.shadowBlur = 12;
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius * 2.4, -1.1, 1.1);
+      ctx.stroke();
+      ctx.globalAlpha = 0.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius * 1.5, -0.9, 0.9);
+      ctx.stroke();
+      break;
+    }
+    default: {
+      // bala elemental clásica
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(0, 0, p.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+      ctx.beginPath();
+      ctx.arc(-p.radius * 0.25, -p.radius * 0.3, p.radius * 0.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
   ctx.restore();
 }
@@ -891,6 +1087,33 @@ export function drawParticle(ctx: CanvasRenderingContext2D, p: Particle): void {
     ctx.beginPath();
     ctx.arc(p.x, p.y, p.size * (1.6 - lifeRatio), 0, Math.PI * 2);
     ctx.fill();
+  } else if (p.kind === 'arcane') {
+    // círculo arcano giratorio (grimorios / invocaciones / explosiones)
+    const rot = (p.spin ?? 4) * (p.maxLife - p.life);
+    ctx.translate(p.x, p.y);
+    ctx.rotate(rot);
+    ctx.strokeStyle = p.color;
+    ctx.lineWidth = 2.2;
+    ctx.shadowColor = p.color;
+    ctx.shadowBlur = 9;
+    const r = p.size * (1.15 - lifeRatio * 0.5);
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.save();
+    ctx.scale(1, 0.4);
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.8, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+    // runas orbitando
+    ctx.fillStyle = '#ffffff';
+    for (let i = 0; i < 4; i++) {
+      const a = rot * 1.6 + (i / 4) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * r, Math.sin(a) * r, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
   } else {
     ctx.fillStyle = p.color;
     ctx.shadowColor = p.color;
@@ -1415,6 +1638,7 @@ export function drawOffscreenPortalMarker(
 
 export interface DescentCine {
   name: string;
+  /** Título gigante del Cut-In (ej. 'HELLFIRE CASCADE') */
   title: string;
   color: string;
   artKey: string;
@@ -1428,35 +1652,54 @@ function easeOutExpo(x: number): number {
   return x >= 1 ? 1 : 1 - Math.pow(2, -10 * x);
 }
 
+/**
+ * SISTEMA DE BURST CINEMÁTICO — Cut-In de 1.2s estilo anime:
+ * congela el tiempo del fondo, oscurece con líneas de velocidad, cruza un
+ * banner diagonal con el primer plano del personaje (ojos brillando con el
+ * destello elemental) y el texto gigante 'BURST: TITULO'. Al terminar,
+ * el motor ejecuta la explosión elemental masiva (game-engine).
+ */
 export function drawDescentCinematic(
   ctx: CanvasRenderingContext2D,
   cine: DescentCine,
-  art: HTMLCanvasElement | null
+  art: HTMLCanvasElement | null,
+  face: HTMLCanvasElement | null = null
 ): void {
   const { color, name, title } = cine;
   const p = cine.t / cine.dur;
   const W = VIEW_W;
   const H = VIEW_H;
 
-  // --- oscurecimiento progresivo con flash de entrada ---
-  const dark = Math.min(1, p * 3.2) * 0.86;
+  // --- oscurecimiento dramático del fondo (la acción sigue a cámara lenta) ---
+  const dark = Math.min(1, p * 4) * 0.82;
   ctx.fillStyle = `rgba(2,0,8,${dark})`;
   ctx.fillRect(0, 0, W, H);
 
-  // --- líneas de velocidad radiales girando en color del elemento ---
-  const lines = 22;
+  // --- ráfagas de energía elemental + líneas de velocidad diagonales ---
   ctx.save();
-  ctx.translate(W * 0.62, H * 0.52);
-  ctx.rotate(p * 1.4);
-  for (let i = 0; i < lines; i++) {
-    const a = (i / lines) * Math.PI * 2;
-    const inner = 130 + (i % 3) * 46;
-    const len = 150 + hash(i * 3.3) * 210;
+  ctx.globalAlpha = 0.3 + Math.sin(cine.t * 22) * 0.12;
+  ctx.translate(W / 2, H / 2);
+  ctx.rotate(-0.16);
+  for (let i = 0; i < 16; i++) {
+    const yy = ((i * 47 + cine.t * 620) % (H + 140)) - 70;
+    ctx.globalAlpha = 0.1 + hash(i * 3.7) * 0.2;
+    ctx.fillStyle = i % 3 === 0 ? '#ffffff' : color;
+    ctx.fillRect(-W, yy, W * 2, 2 + hash(i) * 3);
+  }
+  ctx.restore();
+  // ráfagas radiales desde el centro
+  ctx.save();
+  ctx.translate(W * 0.5, H * 0.5);
+  ctx.rotate(p * 1.1);
+  for (let i = 0; i < 20; i++) {
+    const a = (i / 20) * Math.PI * 2;
+    const inner = 150 + (i % 3) * 50;
+    const len = 120 + hash(i * 3.3) * 220;
     ctx.save();
     ctx.rotate(a);
-    ctx.globalAlpha = 0.16 + hash(i * 7.7) * 0.22;
+    ctx.globalAlpha = 0.14 + hash(i * 7.7) * 0.2;
     ctx.strokeStyle = i % 4 === 0 ? '#ffffff' : color;
-    ctx.lineWidth = 2.2 + hash(i) * 2.6;
+    ctx.lineWidth = 2 + hash(i) * 2.6;
     ctx.beginPath();
     ctx.moveTo(inner, 0);
     ctx.lineTo(inner + len, 0);
@@ -1465,112 +1708,166 @@ export function drawDescentCinematic(
   }
   ctx.restore();
 
-  // --- resplandor del elemento detrás del retrato ---
-  const glowR = 200 + Math.sin(cine.t * 9) * 14;
-  const gg = ctx.createRadialGradient(W * 0.62, H * 0.5, 30, W * 0.62, H * 0.5, glowR);
-  gg.addColorStop(0, `${color}66`);
-  gg.addColorStop(1, `${color}00`);
-  ctx.fillStyle = gg;
-  ctx.fillRect(0, 0, W, H);
+  // =========================================================
+  // BANNER DIAGONAL 'CUT-IN' que cruza la pantalla
+  // entra (p 0.05→0.3) — sostiene — sale (p 0.72→1.0)
+  // =========================================================
+  const slideIn = easeOutExpo(Math.min(1, Math.max(0, (p - 0.05) / 0.25)));
+  const slideOut = easeOutExpo(Math.min(1, Math.max(0, (p - 0.72) / 0.28)));
+  const offX = -W + slideIn * W + slideOut * W * 1.15;
 
-  // --- retrato del héroe entrando desde la derecha (easeOutExpo) ---
-  if (art) {
-    const slide = easeOutExpo(Math.min(1, p * 2.4));
-    const h = H * 0.86;
-    const w = h * (art.width / art.height);
-    const ax = W * 0.62 - w * 0.5 + (1 - slide) * W * 0.9;
-    const ay = H * 0.55 - h * 0.56 + Math.sin(cine.t * 2.4) * 5;
+  ctx.save();
+  ctx.translate(offX, 0);
+  ctx.rotate(-0.075);
+
+  // banda diagonal (dos capas: color y oscura)
+  const bandH = H * 0.5;
+  const bandY = H * 0.2;
+  ctx.save();
+  ctx.globalAlpha = 0.92;
+  ctx.fillStyle = `rgba(6,3,14,0.94)`;
+  ctx.fillRect(-80, bandY, W + 160, bandH);
+  ctx.fillStyle = color;
+  ctx.globalAlpha = 0.85;
+  ctx.fillRect(-80, bandY, W + 160, 7);
+  ctx.fillRect(-80, bandY + bandH - 7, W + 160, 7);
+  ctx.globalAlpha = 0.3;
+  for (let i = 0; i < 5; i++) {
+    const sy = bandY + 16 + i * (bandH / 5);
+    ctx.fillRect(-80, sy, W + 160, 1.6);
+  }
+  ctx.restore();
+
+  // --- arte en primer plano dentro del banner ---
+  const closeArt = face ?? art;
+  if (closeArt) {
+    const artH = bandH * 1.28;
+    const artW = artH * (closeArt.width / closeArt.height);
+    const ax = W * 0.6 - artW * 0.5;
+    const ay = bandY + bandH * 0.5 - artH * 0.52;
+    const zoom = 1 + (1 - slideIn) * 0.25;
     ctx.save();
+    ctx.beginPath();
+    ctx.rect(-80, bandY, W + 160, bandH);
+    ctx.clip();
+    // resplandor del elemento detrás del personaje
+    const gg = ctx.createRadialGradient(W * 0.6, bandY + bandH * 0.5, 20, W * 0.6, bandY + bandH * 0.5, artH * 0.62);
+    gg.addColorStop(0, `${color}77`);
+    gg.addColorStop(1, `${color}00`);
+    ctx.fillStyle = gg;
+    ctx.fillRect(-80, bandY, W + 160, bandH);
     ctx.shadowColor = color;
-    ctx.shadowBlur = 34;
-    ctx.drawImage(art, ax, ay, w, h);
+    ctx.shadowBlur = 30;
+    ctx.drawImage(
+      closeArt,
+      ax + artW * (1 - zoom) * 0.5, ay + artH * (1 - zoom) * 0.5,
+      artW * zoom, artH * zoom
+    );
+    ctx.shadowBlur = 0;
+    // --- ojos brillando con destello elemental ---
+    const exX = ax + artW * 0.5;
+    const exY = ay + artH * (face ? 0.44 : 0.24);
+    const eyeFlash = Math.max(0, Math.min(1, (p - 0.18) * 3)) * (0.72 + Math.sin(cine.t * 18) * 0.28);
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.globalAlpha = eyeFlash;
+    const eg = ctx.createRadialGradient(exX, exY, 2, exX, exY, 60);
+    eg.addColorStop(0, '#ffffff');
+    eg.addColorStop(0.28, color);
+    eg.addColorStop(1, `${color}00`);
+    ctx.fillStyle = eg;
+    ctx.beginPath();
+    ctx.arc(exX, exY, 60, 0, Math.PI * 2);
+    ctx.fill();
+    // destellos cruzados desde los ojos
+    ctx.strokeStyle = '#ffffff';
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    ctx.moveTo(exX - 90, exY);
+    ctx.lineTo(exX + 90, exY);
+    ctx.moveTo(exX, exY - 60);
+    ctx.lineTo(exX, exY + 60);
+    ctx.stroke();
+    ctx.restore();
     ctx.restore();
   }
 
-  // --- barras diagonales de composición ---
-  ctx.save();
-  ctx.globalAlpha = 0.5;
-  ctx.fillStyle = color;
-  ctx.translate(0, H * 0.30);
-  ctx.rotate(-0.09);
-  ctx.fillRect(-40, 0, W + 80, 5);
-  ctx.globalAlpha = 0.28;
-  ctx.fillRect(-40, 12, W + 80, 2.4);
-  ctx.restore();
-
-  // --- textos ---
+  // --- textos del banner ---
   ctx.save();
   ctx.textAlign = 'left';
-  const tx = 56;
-  // kicker
-  const kickIn = easeOutExpo(Math.min(1, Math.max(0, (p - 0.08) * 3)));
+  const tx = 62;
+  const kickIn = easeOutExpo(Math.min(1, Math.max(0, (p - 0.12) * 3.4)));
+  // kicker 'BURST'
   ctx.globalAlpha = kickIn;
-  ctx.font = '900 17px "Trebuchet MS", sans-serif';
+  ctx.font = '900 26px "Trebuchet MS", sans-serif';
   ctx.fillStyle = color;
-  ctx.fillText('DESCENT SKILL', tx + (1 - kickIn) * 60, H * 0.40);
-  // nombre del burst
-  const titleIn = easeOutExpo(Math.min(1, Math.max(0, (p - 0.16) * 2.6)));
+  ctx.shadowColor = color;
+  ctx.shadowBlur = 14;
+  ctx.fillText('BURST', tx + (1 - kickIn) * 60, bandY + 52);
+  ctx.shadowBlur = 0;
+  // línea divisoria
+  ctx.globalAlpha = kickIn * 0.7;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(tx, bandY + 62);
+  ctx.lineTo(tx + 240, bandY + 62);
+  ctx.stroke();
+  // título gigante estilizado (ej. 'BURST: HELLFIRE CASCADE')
+  const titleIn = easeOutExpo(Math.min(1, Math.max(0, (p - 0.2) * 2.6)));
   ctx.globalAlpha = titleIn;
-  ctx.font = '900 40px "Trebuchet MS", sans-serif';
-  const big = title.toUpperCase();
-  const grad = ctx.createLinearGradient(tx, H * 0.46, tx + 420, H * 0.52);
+  ctx.font = '900 44px "Trebuchet MS", sans-serif';
+  const big = `BURST: ${title.toUpperCase()}`;
+  const grad = ctx.createLinearGradient(tx, bandY + bandH * 0.42, tx + 520, bandY + bandH * 0.6);
   grad.addColorStop(0, '#ffffff');
   grad.addColorStop(1, color);
   ctx.fillStyle = grad;
-  ctx.fillText(big, tx + (1 - titleIn) * 80, H * 0.52);
-  // héroe
-  ctx.globalAlpha = kickIn * 0.9;
-  ctx.font = '800 15px "Trebuchet MS", sans-serif';
-  ctx.fillStyle = 'rgba(255,255,255,0.9)';
-  ctx.fillText(name.toUpperCase(), tx + 2, H * 0.575);
+  ctx.lineWidth = 7;
+  ctx.strokeStyle = 'rgba(2,0,8,0.92)';
+  ctx.shadowColor = color;
+  ctx.shadowBlur = 18;
+  ctx.strokeText(big, tx + (1 - titleIn) * 90, bandY + bandH * 0.52);
+  ctx.fillText(big, tx + (1 - titleIn) * 90, bandY + bandH * 0.52);
+  ctx.shadowBlur = 0;
+  // nombre del héroe
+  ctx.globalAlpha = kickIn * 0.92;
+  ctx.font = '800 17px "Trebuchet MS", sans-serif';
+  ctx.fillStyle = 'rgba(255,255,255,0.92)';
+  ctx.fillText(`${name.toUpperCase()} — DESCENT SKILL`, tx + 2, bandY + bandH * 0.72);
   ctx.restore();
 
-  // --- flash blanco al impacto ---
-  const flashT = p - 0.62;
-  if (flashT > 0 && flashT < 0.22) {
-    ctx.fillStyle = `rgba(255,255,255,${(1 - flashT / 0.22) * 0.85})`;
-    ctx.fillRect(0, 0, W, H);
-  }
-
-  // --- anillo de onda expansiva ---
-  const ringT = p - 0.62;
-  if (ringT > 0) {
-    ctx.save();
-    ctx.globalAlpha = Math.max(0, 1 - ringT * 2.6);
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 6;
+  // partículas de energía dentro del banner
+  ctx.save();
+  for (let i = 0; i < 14; i++) {
+    const px = ((hash(i * 5.1) * W + cine.t * (260 + hash(i) * 300)) % (W + 120)) - 60;
+    const py = bandY + hash(i * 8.3) * bandH;
+    ctx.globalAlpha = 0.4 + hash(i * 2.2) * 0.4;
+    ctx.fillStyle = i % 3 === 0 ? '#ffffff' : color;
     ctx.beginPath();
-    ctx.arc(W * 0.62, H * 0.5, ringT * 900, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
+    ctx.arc(px, py, 1.6 + hash(i * 4.4) * 2.6, 0, Math.PI * 2);
+    ctx.fill();
   }
+  ctx.restore();
+  ctx.restore(); // fin del banner deslizante
 
-  // --- número gigante de daño al impacto ---
-  const dmgT = p - 0.62;
-  if (dmgT > 0 && dmgT < 0.34 && cine.damage) {
-    const pop = dmgT < 0.12 ? easeOutExpo(dmgT / 0.12) : 1;
-    const fade = dmgT > 0.26 ? 1 - (dmgT - 0.26) / 0.08 : 1;
-    ctx.save();
-    ctx.translate(W * 0.5, H * 0.62);
-    ctx.scale(pop, pop);
-    ctx.globalAlpha = fade;
-    ctx.font = '900 64px "Trebuchet MS", sans-serif';
-    ctx.textAlign = 'center';
-    ctx.lineWidth = 7;
-    ctx.strokeStyle = 'rgba(2,0,8,0.9)';
-    ctx.strokeText(String(cine.damage), 0, 0);
-    const dg = ctx.createLinearGradient(0, -40, 0, 20);
-    dg.addColorStop(0, '#ffffff');
-    dg.addColorStop(1, color);
-    ctx.fillStyle = dg;
-    ctx.fillText(String(cine.damage), 0, 0);
-    ctx.restore();
-  }
-
-  // --- desvanecimiento final ---
-  if (p > 0.84) {
-    ctx.fillStyle = `rgba(2,0,8,${(p - 0.84) / 0.16})`;
+  // --- flash blanco al final del close-up (paso a la explosión) ---
+  const flashT = p - 0.86;
+  if (flashT > 0) {
+    ctx.fillStyle = `rgba(255,255,255,${Math.min(1, flashT / 0.14) * 0.9})`;
     ctx.fillRect(0, 0, W, H);
+  }
+  // número gigante de daño si la explosión ya ocurrió (cine extendido)
+  if (cine.damage && p > 0.5) {
+    ctx.save();
+    ctx.globalAlpha = Math.max(0, 1 - (p - 0.72) * 3);
+    ctx.font = '900 54px "Trebuchet MS", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = 'rgba(2,0,8,0.9)';
+    ctx.strokeText(String(cine.damage), W * 0.5, H * 0.86);
+    ctx.fillStyle = '#ffd166';
+    ctx.fillText(String(cine.damage), W * 0.5, H * 0.86);
+    ctx.restore();
   }
 }
 
