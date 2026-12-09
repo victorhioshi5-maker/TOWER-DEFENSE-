@@ -389,11 +389,16 @@ export interface RigPart {
   py: number;
 }
 
-/** Esqueleto del personaje: cabeza, torso y dos piernas */
+/** Esqueleto del personaje: cabeza, torso, dos piernas y brazos opcionales */
 export interface HeroRig {
   /** Altura del bbox del arte en px (referencia de escala) */
   scale: number;
-  parts: { head: RigPart; torso: RigPart; legA: RigPart; legB: RigPart };
+  parts: { head: RigPart; torso: RigPart; legA: RigPart; legB: RigPart; armA?: RigPart; armB?: RigPart };
+  /** Amplitud de balanceo de brazos (radianes) */
+  swA: number;
+  swB: number;
+  /** Distancia pivote-torso → línea del cuello (px del arte) para seguimiento rígido */
+  neckR: number;
 }
 
 /** Carga el rig articulado generado por scripts/build_rigs.py (null si falta) */
@@ -403,18 +408,35 @@ export async function loadHeroRig(heroId: string): Promise<HeroRig | null> {
     if (!res.ok) return null;
     const meta = (await res.json()) as {
       scaleRef: number;
+      swA?: number;
+      swB?: number;
+      neckR?: number;
       parts: Record<string, { file: string; dx: number; dy: number; px: number; py: number }>;
     };
-    const keys = ['head', 'torso', 'legA', 'legB'] as const;
+    const base = ['head', 'torso', 'legA', 'legB'] as const;
+    const optional = ['armA', 'armB'] as const;
     const parts = {} as HeroRig['parts'];
-    for (const k of keys) {
+    for (const k of base) {
       const m = meta.parts[k];
       if (!m) return null;
       const img = await loadPlain(`/assets/characters/rig/${heroId}/${m.file}`, `rig|${heroId}|${k}`);
       if (!img) return null;
       parts[k] = { img, dx: m.dx, dy: m.dy, px: m.px, py: m.py };
     }
-    return { scale: meta.scaleRef, parts };
+    for (const k of optional) {
+      const m = meta.parts[k];
+      if (!m) continue;
+      const img = await loadPlain(`/assets/characters/rig/${heroId}/${m.file}`, `rig|${heroId}|${k}`);
+      if (!img) continue;
+      parts[k] = { img, dx: m.dx, dy: m.dy, px: m.px, py: m.py };
+    }
+    return {
+      scale: meta.scaleRef,
+      parts,
+      swA: typeof meta.swA === 'number' ? meta.swA : 0,
+      swB: typeof meta.swB === 'number' ? meta.swB : 0,
+      neckR: typeof meta.neckR === 'number' ? meta.neckR : Math.round(meta.scaleRef * 0.36),
+    };
   } catch {
     return null;
   }
@@ -422,6 +444,27 @@ export async function loadHeroRig(heroId: string): Promise<HeroRig | null> {
 
 function easeOutCubic(x: number): number {
   return 1 - Math.pow(1 - x, 3);
+}
+
+/** Arquetipo de combate por héroe (espejo del motor, para poses de ataque) */
+function heroArchetype(id: string): 'shooter' | 'thrower' | 'melee' | 'artillery' | 'caster' {
+  switch (id) {
+    case 'alise':
+    case 'dhan':
+    case 'nova':
+      return 'shooter';
+    case 'aria':
+    case 'alucia':
+      return 'thrower';
+    case 'erian':
+    case 'elian':
+    case 'seres':
+      return 'melee';
+    case 'yuri':
+      return 'artillery';
+    default:
+      return 'caster';
+  }
 }
 
 /**
@@ -495,8 +538,63 @@ function drawRigged(
   }
 
   const headRot =
-    torsoRot * 0.5 +
-    (moving ? Math.sin(phase - 0.9) * 0.06 * speedRatio : Math.sin(t * 1.3 + hero.anim) * 0.03);
+    torsoRot +
+    (moving ? Math.sin(phase - 0.9) * 0.05 * speedRatio : Math.sin(t * 1.3 + hero.anim) * 0.03);
+
+  // ---- brazos articulados (tiras laterales con pivote de hombro) ----
+  const armScale = (sw: number) => Math.min(1.15, Math.max(0.25, sw / 0.3));
+  const scA = armScale(rig.swA);
+  const scB = armScale(rig.swB);
+  const lerp = (a: number, b: number, u: number) => a + (b - a) * Math.min(1, Math.max(0, u));
+  let armARot = 0;
+  let armBRot = 0;
+  if (rig.parts.armA || rig.parts.armB) {
+    if (moving) {
+      // carrera: brazos en fase opuesta a las piernas del mismo lado
+      armARot = swing * (rig.swA / 0.36);
+      armBRot = -swing * (rig.swB / 0.36);
+    } else if (!inAir) {
+      // idle: balanceo sutil desincronizado
+      armARot = Math.sin(t * 1.7 + hero.anim) * 0.03 * (rig.swA / 0.35);
+      armBRot = -Math.sin(t * 1.7 + hero.anim) * 0.03 * (rig.swB / 0.35);
+    }
+    if (inAir) {
+      // salto: brazos hacia arriba
+      armARot -= 0.3 * scA;
+      armBRot -= 0.5 * scB;
+    }
+    const q = attack > 0 ? 1 - attack / 0.32 : 1;
+    const arch = heroArchetype(hero.def.id);
+    if (lunging > 0) {
+      // melé: armado hacia atrás → barrido de golpe → recuperación
+      if (q < 0.3) armBRot += lerp(0, 0.85, q / 0.3) * scB;
+      else if (q < 0.55) armBRot += lerp(0.85, -1.15, easeOutCubic((q - 0.3) / 0.25)) * scB;
+      else armBRot += lerp(-1.15, 0, (q - 0.55) / 0.45) * scB;
+      armARot += Math.sin(Math.min(1, q) * Math.PI) * 0.22 * scA;
+    }
+    if (arch === 'shooter') {
+      // tirador: fuego arriba del arma (muzzle climb) con el retroceso
+      armBRot -= hero.recoil * 2.4 * scB;
+      armARot -= hero.recoil * 0.9 * scA;
+    }
+    if (hero.spin > 0) {
+      // arrojadizo: armado atrás → látigo hacia adelante
+      const q2 = 1 - hero.spin / 0.28;
+      const whip = q2 < 0.4 ? lerp(0, 1.1, q2 / 0.4) : lerp(1.1, -1.35, easeOutCubic((q2 - 0.4) / 0.6));
+      armBRot += whip * scB;
+      armARot += Math.sin(q2 * Math.PI) * 0.28 * scA;
+    }
+    if (arch === 'artillery' && hero.recoil > 0) {
+      armBRot += hero.recoil * 1.4 * scB;
+    }
+    if (hero.castT > 0) {
+      // conjuro: ambos brazos se alzan hacia adelante-arriba
+      const cp = Math.min(1, 1 - hero.castT / 0.55);
+      const raise = Math.sin(cp * Math.PI);
+      armBRot -= raise * 1.05 * scB;
+      armARot -= raise * 0.8 * scA;
+    }
+  }
 
   const drawPart = (part: RigPart, rot: number, lift = 0, dxShift = 0, liftAll = 0) => {
     ctx.save();
@@ -511,11 +609,14 @@ function drawRigged(
     ctx.restore();
   };
 
-  // orden: pierna trasera, pierna delantera, torso (encima de las caderas), cabeza
+  // orden: brazo trasero (fondo), piernas, torso (encima de caderas),
+  // brazo delantero (arma) y cabeza siguiendo rígidamente al torso
+  if (rig.parts.armA) drawPart(rig.parts.armA, armARot);
   drawPart(rig.parts.legB, legBRot, liftB);
   drawPart(rig.parts.legA, legARot, liftA);
   drawPart(rig.parts.torso, torsoRot, 0, torsoDx, torsoLift);
-  drawPart(rig.parts.head, headRot, 0, torsoDx * 0.55, torsoLift);
+  if (rig.parts.armB) drawPart(rig.parts.armB, armBRot);
+  drawPart(rig.parts.head, headRot, 0, torsoDx + Math.sin(torsoRot) * rig.neckR, torsoLift);
 
   ctx.restore();
 }

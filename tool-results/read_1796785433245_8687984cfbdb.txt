@@ -1,0 +1,2002 @@
+     1→'use client';
+     2→
+     3→// ---------------------------------------------------------------------------
+     4→// Age of Defenders: Demon Souls — Renderizador (estilo GrandChase).
+     5→// El campo de batalla usa las imágenes REALES de /assets/characters/*.png
+     6→// como sprites de combate. El navegador les recorta el fondo claro una sola
+     7→// vez (procesamiento de la imagen del usuario; el código no dibuja rostros).
+     8→// Los enemigos son símbolos demoníacos abstractos dibujados con formas.
+     9→// ---------------------------------------------------------------------------
+    10→
+    11→import { ELEMENTS, type StageDef } from './data';
+    12→import type { EnemyRuntime, HeroRuntime, Particle, Projectile, Summon } from './game-types';
+    13→
+    14→export const VIEW_W = 960;
+    15→export const VIEW_H = 540;
+    16→export const WORLD_W = 3800;
+    17→export const GROUND_Y = 468;
+    18→export const CORE_X = 96;
+    19→
+    20→/**
+    21→ * Plataformas de un sentido (multi-piso estilo Grand Chase).
+    22→ * y = altura del piso superior; se aterriza cayendo desde arriba y se
+    23→ * atraviesa bajando con el joystick hacia abajo.
+    24→ */
+    25→export interface PlatformRect {
+    26→  x: number;
+    27→  y: number;
+    28→  w: number;
+    29→}
+    30→
+    31→export const MID_Y = 384;
+    32→export const TOP_Y = 300;
+    33→export const PLATFORMS: PlatformRect[] = [
+    34→  { x: 330, y: MID_Y, w: 330 },
+    35→  { x: 880, y: MID_Y, w: 340 },
+    36→  { x: 1490, y: MID_Y, w: 330 },
+    37→  { x: 2090, y: MID_Y, w: 340 },
+    38→  { x: 2690, y: MID_Y, w: 330 },
+    39→  { x: 3280, y: MID_Y, w: 360 },
+    40→  { x: 560, y: TOP_Y, w: 260 },
+    41→  { x: 1180, y: TOP_Y, w: 260 },
+    42→  { x: 1900, y: TOP_Y, w: 260 },
+    43→  { x: 2540, y: TOP_Y, w: 260 },
+    44→  { x: 3120, y: TOP_Y, w: 280 },
+    45→];
+    46→
+    47→/** Piso bajo los pies en x al caer desde fromY: top de plataforma o suelo. */
+    48→export function floorYAt(x: number, fromY: number): number | null {
+    49→  let best: number | null = null;
+    50→  for (const p of PLATFORMS) {
+    51→    if (x >= p.x - 6 && x <= p.x + p.w + 6 && p.y >= fromY - 10) {
+    52→      if (best === null || p.y < best) best = p.y;
+    53→    }
+    54→  }
+    55→  if (GROUND_Y >= fromY - 10 && (best === null || GROUND_Y < best)) best = GROUND_Y;
+    56→  return best;
+    57→}
+    58→
+    59→/** ¿Hay piso al nivel exacto de y en x? (para caminar por el borde) */
+    60→export function hasFloorAt(x: number, y: number): boolean {
+    61→  for (const p of PLATFORMS) {
+    62→    if (Math.abs(p.y - y) <= 6 && x >= p.x - 6 && x <= p.x + p.w + 6) return true;
+    63→  }
+    64→  return Math.abs(GROUND_Y - y) <= 6;
+    65→}
+    66→
+    67→function hash(n: number): number {
+    68→  const s = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+    69→  return s - Math.floor(s);
+    70→}
+    71→
+    72→function lerp(a: number, b: number, t: number): number {
+    73→  return a + (b - a) * t;
+    74→}
+    75→
+    76→export function roundRect(
+    77→  ctx: CanvasRenderingContext2D,
+    78→  x: number,
+    79→  y: number,
+    80→  w: number,
+    81→  h: number,
+    82→  r: number
+    83→): void {
+    84→  const rr = Math.min(r, w / 2, h / 2);
+    85→  ctx.beginPath();
+    86→  ctx.moveTo(x + rr, y);
+    87→  ctx.arcTo(x + w, y, x + w, y + h, rr);
+    88→  ctx.arcTo(x + w, y + h, x, y + h, rr);
+    89→  ctx.arcTo(x, y + h, x, y, rr);
+    90→  ctx.arcTo(x, y, x + w, y, rr);
+    91→  ctx.closePath();
+    92→}
+    93→
+    94→// ---------------------------------------------------------------------------
+    95→// Arte real de los héroes: carga + recorte del fondo claro (una sola vez)
+    96→// ---------------------------------------------------------------------------
+    97→
+    98→const artCache = new Map<string, HTMLCanvasElement | 'missing'>();
+    99→const artPromises = new Map<string, Promise<HTMLCanvasElement | null>>();
+   100→
+   101→export function heroArtKey(heroId: string, skinId: string): string {
+   102→  return `${heroId}|${skinId}`;
+   103→}
+   104→
+   105→/** Carga un PNG ya recortado (fondo transparente) sin reprocesar. */
+   106→function loadPlain(url: string, cacheKey: string): Promise<HTMLCanvasElement | null> {
+   107→  const cached = artCache.get(cacheKey);
+   108→  if (cached === 'missing') return Promise.resolve(null);
+   109→  if (cached) return Promise.resolve(cached);
+   110→  const pending = artPromises.get(cacheKey);
+   111→  if (pending) return pending;
+   112→  const promise = new Promise<HTMLCanvasElement | null>((resolve) => {
+   113→    const img = new Image();
+   114→    img.onload = () => {
+   115→      const w = img.naturalWidth;
+   116→      const h = img.naturalHeight;
+   117→      const canvas = document.createElement('canvas');
+   118→      canvas.width = w;
+   119→      canvas.height = h;
+   120→      const ctx = canvas.getContext('2d');
+   121→      if (ctx) ctx.drawImage(img, 0, 0);
+   122→      artCache.set(cacheKey, ctx ? canvas : 'missing');
+   123→      artPromises.delete(cacheKey);
+   124→      resolve(ctx ? canvas : null);
+   125→    };
+   126→    img.onerror = () => {
+   127→      artCache.set(cacheKey, 'missing');
+   128→      artPromises.delete(cacheKey);
+   129→      resolve(null);
+   130→    };
+   131→    img.src = url;
+   132→  });
+   133→  artPromises.set(cacheKey, promise);
+   134→  return promise;
+   135→}
+   136→
+   137→/** Arte de cuerpo completo: pose idle ('') o ataque ('-atk'). */
+   138→export function loadBodyArt(heroId: string, pose: '' | '-atk'): Promise<HTMLCanvasElement | null> {
+   139→  return loadPlain(`/assets/characters/body/${heroId}${pose}.png`, `body|${heroId}${pose}`);
+   140→}
+   141→
+   142→/** Sprite OFICIAL del elenco (ranura de imagen por personaje; color elemental si falta). */
+   143→export function loadOfficialArt(heroId: string): Promise<HTMLCanvasElement | null> {
+   144→  return loadPlain(`/assets/characters/official/${heroId}.png`, `official|${heroId}`);
+   145→}
+   146→
+   147→/** Primer plano del rostro para el Cut-In del Burst. */
+   148→export function loadFaceArt(heroId: string): Promise<HTMLCanvasElement | null> {
+   149→  return loadPlain(`/assets/characters/official/${heroId}-face.png`, `face|${heroId}`);
+   150→}
+   151→
+   152→/** Arte IA de enemigo (si no existe el archivo, el motor dibuja su demonio vectorial). */
+   153→export function loadEnemyArt(defId: string): Promise<HTMLCanvasElement | null> {
+   154→  return loadPlain(`/assets/characters/body/enemy-${defId}.png`, `enemy|${defId}`);
+   155→}
+   156→
+   157→function removeFlatBackground(img: HTMLImageElement): HTMLCanvasElement | null {
+   158→  const w = img.naturalWidth;
+   159→  const h = img.naturalHeight;
+   160→  if (!w || !h) return null;
+   161→  const canvas = document.createElement('canvas');
+   162→  canvas.width = w;
+   163→  canvas.height = h;
+   164→  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+   165→  if (!ctx) return null;
+   166→  ctx.drawImage(img, 0, 0);
+   167→  // Si el PNG ya trae transparencia (limpieza offline), no se procesa:
+   168→  // re-umbralizar podría comerse partes oscuras del personaje.
+   169→  try {
+   170→    const probe = ctx.getImageData(0, 0, w, 2).data;
+   171→    let transparent = 0;
+   172→    for (let i = 3; i < probe.length; i += 4) if (probe[i] < 200) transparent++;
+   173→    if (transparent > probe.length / 8) return canvas;
+   174→  } catch {
+   175→    /* sin acceso a pixeles: continuar con el recorte clásico */
+   176→  }
+   177→  let data: ImageData;
+   178→  try {
+   179→    data = ctx.getImageData(0, 0, w, h);
+   180→  } catch {
+   181→    return canvas;
+   182→  }
+   183→  const px = data.data;
+   184→  // Color de fondo = mediana del borde (las ilustraciones usan fondo claro liso)
+   185→  const rs: number[] = [];
+   186→  const gs: number[] = [];
+   187→  const bs: number[] = [];
+   188→  const step = Math.max(1, Math.floor(w / 48));
+   189→  const sample = (x: number, y: number) => {
+   190→    const i = (y * w + x) * 4;
+   191→    rs.push(px[i]);
+   192→    gs.push(px[i + 1]);
+   193→    bs.push(px[i + 2]);
+   194→  };
+   195→  for (let x = 0; x < w; x += step) {
+   196→    sample(x, 0);
+   197→    sample(x, h - 1);
+   198→  }
+   199→  for (let y = 0; y < h; y += step) {
+   200→    sample(0, y);
+   201→    sample(w - 1, y);
+   202→  }
+   203→  const med = (arr: number[]) => {
+   204→    arr.sort((a, b) => a - b);
+   205→    return arr[Math.floor(arr.length / 2)];
+   206→  };
+   207→  const br = med(rs);
+   208→  const bg = med(gs);
+   209→  const bb = med(bs);
+   210→  // Flood-fill desde los bordes: solo elimina el fondo CONECTADO al borde,
+   211→  // protegiendo zonas claras del interior (cabello blanco, armaduras).
+   212→  const t0 = 42;
+   213→  const t1 = 96;
+   214→  const visited = new Uint8Array(w * h);
+   215→  const stack: number[] = [];
+   216→  const pushIfBackground = (x: number, y: number) => {
+   217→    const idx = y * w + x;
+   218→    if (visited[idx]) return;
+   219→    const i = idx * 4;
+   220→    const dr = px[i] - br;
+   221→    const dg = px[i + 1] - bg;
+   222→    const db = px[i + 2] - bb;
+   223→    const d = Math.sqrt(dr * dr + dg * dg + db * db);
+   224→    if (d >= t1) return;
+   225→    visited[idx] = 1;
+   226→    px[i + 3] = d < t0 ? 0 : Math.round(((d - t0) / (t1 - t0)) * px[i + 3]);
+   227→    stack.push(idx);
+   228→  };
+   229→  for (let x = 0; x < w; x++) {
+   230→    pushIfBackground(x, 0);
+   231→    pushIfBackground(x, h - 1);
+   232→  }
+   233→  for (let y = 0; y < h; y++) {
+   234→    pushIfBackground(0, y);
+   235→    pushIfBackground(w - 1, y);
+   236→  }
+   237→  while (stack.length > 0) {
+   238→    const idx = stack.pop() as number;
+   239→    const x = idx % w;
+   240→    const y = (idx - x) / w;
+   241→    if (x > 0) pushIfBackground(x - 1, y);
+   242→    if (x < w - 1) pushIfBackground(x + 1, y);
+   243→    if (y > 0) pushIfBackground(x, y - 1);
+   244→    if (y < h - 1) pushIfBackground(x, y + 1);
+   245→  }
+   246→  ctx.putImageData(data, 0, 0);
+   247→  return canvas;
+   248→}
+   249→
+   250→export function loadHeroArt(heroId: string, skinId: string): Promise<HTMLCanvasElement | null> {
+   251→  const key = heroArtKey(heroId, skinId);
+   252→  const cached = artCache.get(key);
+   253→  if (cached === 'missing') return Promise.resolve(null);
+   254→  if (cached) return Promise.resolve(cached);
+   255→  const pending = artPromises.get(key);
+   256→  if (pending) return pending;
+   257→  const src = `/assets/characters/${heroId}${skinId === 'base' ? '' : `-${skinId}`}.png`;
+   258→  const promise = new Promise<HTMLCanvasElement | null>((resolve) => {
+   259→    const img = new Image();
+   260→    img.onload = () => {
+   261→      const processed = removeFlatBackground(img);
+   262→      artCache.set(key, processed ?? 'missing');
+   263→      artPromises.delete(key);
+   264→      resolve(processed);
+   265→    };
+   266→    img.onerror = () => {
+   267→      artCache.set(key, 'missing');
+   268→      artPromises.delete(key);
+   269→      resolve(null);
+   270→    };
+   271→    img.src = src;
+   272→  });
+   273→  artPromises.set(key, promise);
+   274→  return promise;
+   275→}
+   276→
+   277→// ---------------------------------------------------------------------------
+   278→// Sombra y utilidades de dibujo
+   279→// ---------------------------------------------------------------------------
+   280→
+   281→function drawShadow(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, alpha = 0.34): void {
+   282→  ctx.save();
+   283→  ctx.globalAlpha = alpha;
+   284→  ctx.fillStyle = '#02010a';
+   285→  ctx.beginPath();
+   286→  ctx.ellipse(x, y + 6, w, w * 0.3, 0, 0, Math.PI * 2);
+   287→  ctx.fill();
+   288→  ctx.restore();
+   289→}
+   290→
+   291→// ---------------------------------------------------------------------------
+   292→// Héroes: arte IA de cuerpo entero con animación de combate
+   293→// ---------------------------------------------------------------------------
+   294→
+   295→const HERO_BODY_H = 148;
+   296→
+   297→/** Imagen fantasma de la esquiva / impulso (estela del ESQ) */
+   298→export interface GhostAfterimage {
+   299→  x: number;
+   300→  y: number;
+   301→  facing: 1 | -1;
+   302→  /** Segundos desde que nació el fantasma */
+   303→  t: number;
+   304→  color: string;
+   305→  art: HTMLCanvasElement | null;
+   306→}
+   307→
+   308→export function drawHeroGhost(ctx: CanvasRenderingContext2D, g: GhostAfterimage): void {
+   309→  const life = Math.max(0, 1 - g.t / 0.38);
+   310→  ctx.save();
+   311→  ctx.translate(g.x, g.y);
+   312→  ctx.scale(g.facing, 1);
+   313→  if (g.art) {
+   314→    const ratio = g.art.width / g.art.height;
+   315→    const h = HERO_BODY_H;
+   316→    const w = h * ratio;
+   317→    // aditivo en vez de ctx.filter: mucho más barato en móvil a alta resolución
+   318→    ctx.globalCompositeOperation = 'lighter';
+   319→    ctx.globalAlpha = life * 0.4;
+   320→    ctx.drawImage(g.art, -w * 0.5, -h + 2, w, h);
+   321→    ctx.globalAlpha = life * 0.22;
+   322→    ctx.globalCompositeOperation = 'source-over';
+   323→    ctx.fillStyle = g.color;
+   324→    ctx.globalAlpha = life * 0.16;
+   325→    ctx.beginPath();
+   326→    ctx.ellipse(0, -h * 0.45, w * 0.3, h * 0.42, 0, 0, Math.PI * 2);
+   327→    ctx.fill();
+   328→  } else {
+   329→    // sin arte: silueta de color elemental
+   330→    ctx.globalAlpha = life * 0.4;
+   331→    ctx.fillStyle = g.color;
+   332→    ctx.shadowColor = g.color;
+   333→    ctx.shadowBlur = 14;
+   334→    ctx.beginPath();
+   335→    ctx.ellipse(0, -36, 14, 34, 0, 0, Math.PI * 2);
+   336→    ctx.fill();
+   337→  }
+   338→  ctx.restore();
+   339→}
+   340→
+   341→/**
+   342→ * Dibuja el sprite en tiras horizontales con onda orgánica: la cabeza lidera al
+   343→ * correr, el torso ondea con retardo y el idle respira. Da vida a una sola
+   344→ * imagen estática (animación procedural estilo paper-doll).
+   345→ */
+   346→function drawSpriteSlices(
+   347→  ctx: CanvasRenderingContext2D,
+   348→  img: HTMLCanvasElement,
+   349→  x0: number,
+   350→  y0: number,
+   351→  w: number,
+   352→  h: number,
+   353→  lean: number,
+   354→  waveAmp: number,
+   355→  phase: number
+   356→): void {
+   357→  const slices = 12;
+   358→  const srcSliceH = img.height / slices;
+   359→  const dstSliceH = h / slices;
+   360→  for (let i = 0; i < slices; i++) {
+   361→    // u = 0 en los pies, 1 en la cabeza (la fuente crece hacia arriba)
+   362→    const u = 1 - i / (slices - 1);
+   363→    const offX =
+   364→      lean * Math.pow(u, 1.7) +
+   365→      Math.sin(phase - i * 0.62) * waveAmp * u +
+   366→      Math.cos(phase * 1.9 - i * 1.1) * waveAmp * 0.3 * u;
+   367→    ctx.drawImage(
+   368→      img,
+   369→      0,
+   370→      srcSliceH * i,
+   371→      img.width,
+   372→      srcSliceH,
+   373→      x0 + offX,
+   374→      y0 + dstSliceH * i,
+   375→      w,
+   376→      dstSliceH + 0.7 // solape mínimo para que no aparezcan líneas
+   377→    );
+   378→  }
+   379→}
+   380→
+   381→/** Parte articulada del rig: imagen + posición relativa al origen (pies) + pivote local */
+   382→export interface RigPart {
+   383→  img: HTMLCanvasElement;
+   384→  /** Offset de la esquina de la pieza respecto al origen (centro-x, línea de pies) en px del arte */
+   385→  dx: number;
+   386→  dy: number;
+   387→  /** Pivote de rotación en coords locales de la pieza */
+   388→  px: number;
+   389→  py: number;
+   390→}
+   391→
+   392→/** Esqueleto del personaje: cabeza, torso y dos piernas */
+   393→export interface HeroRig {
+   394→  /** Altura del bbox del arte en px (referencia de escala) */
+   395→  scale: number;
+   396→  parts: { head: RigPart; torso: RigPart; legA: RigPart; legB: RigPart };
+   397→}
+   398→
+   399→/** Carga el rig articulado generado por scripts/build_rigs.py (null si falta) */
+   400→export async function loadHeroRig(heroId: string): Promise<HeroRig | null> {
+   401→  try {
+   402→    const res = await fetch(`/assets/characters/rig/${heroId}/rig.json`);
+   403→    if (!res.ok) return null;
+   404→    const meta = (await res.json()) as {
+   405→      scaleRef: number;
+   406→      parts: Record<string, { file: string; dx: number; dy: number; px: number; py: number }>;
+   407→    };
+   408→    const keys = ['head', 'torso', 'legA', 'legB'] as const;
+   409→    const parts = {} as HeroRig['parts'];
+   410→    for (const k of keys) {
+   411→      const m = meta.parts[k];
+   412→      if (!m) return null;
+   413→      const img = await loadPlain(`/assets/characters/rig/${heroId}/${m.file}`, `rig|${heroId}|${k}`);
+   414→      if (!img) return null;
+   415→      parts[k] = { img, dx: m.dx, dy: m.dy, px: m.px, py: m.py };
+   416→    }
+   417→    return { scale: meta.scaleRef, parts };
+   418→  } catch {
+   419→    return null;
+   420→  }
+   421→}
+   422→
+   423→function easeOutCubic(x: number): number {
+   424→  return 1 - Math.pow(1 - x, 3);
+   425→}
+   426→
+   427→/**
+   428→ * Animación esquelética procedural (paper-doll): las piernas alternan zancadas
+   429→ * reales, el torso se inclina y retuerce al atacar, la cabeza sigue con retardo.
+   430→ * Se llama ya dentro de translate(pies) + scale(facing,1); unidades = px del arte.
+   431→ */
+   432→function drawRigged(
+   433→  ctx: CanvasRenderingContext2D,
+   434→  hero: HeroRuntime,
+   435→  rig: HeroRig,
+   436→  t: number,
+   437→  flash = 0
+   438→): void {
+   439→  const s = HERO_BODY_H / rig.scale;
+   440→  const speedRatio = Math.min(1, Math.abs(hero.vx) / 320);
+   441→  const inAir = !hero.grounded;
+   442→  const attack = Math.max(0, hero.attackAnim);
+   443→  const lunging = attack > 0 ? Math.sin(Math.min(1, attack / 0.32) * Math.PI) : 0;
+   444→
+   445→  ctx.save();
+   446→  ctx.scale(s, s);
+   447→  // squash al aterrizar y estirón en el aire (anclado a los pies)
+   448→  if (hero.landT < 0.18) ctx.scale(1, 1 - 0.15 * Math.sin((hero.landT / 0.18) * Math.PI));
+   449→  else if (inAir) ctx.scale(1, 1 + Math.min(0.09, Math.abs(hero.vy) * 0.00022));
+   450→
+   451→  const moving = speedRatio > 0.06 && !inAir;
+   452→  const phase = hero.anim * (8 + speedRatio * 6.5);
+   453→  const swing = moving
+   454→    ? Math.sin(phase) * 0.36 * (0.35 + 0.65 * speedRatio)
+   455→    : inAir ? 0 : Math.sin(t * 1.6 + hero.anim * 1.7) * 0.025;
+   456→  const liftA = moving ? Math.max(0, Math.sin(phase)) * 7 * speedRatio : 0;
+   457→  const liftB = moving ? Math.max(0, -Math.sin(phase)) * 7 * speedRatio : 0;
+   458→  let legARot = -swing;
+   459→  let legBRot = swing;
+   460→  if (inAir) {
+   461→    legARot = -0.34;
+   462→    legBRot = 0.52;
+   463→  }
+   464→
+   465→  const fwd = Math.max(-0.6, Math.min(1, (hero.vx * hero.facing) / 320));
+   466→  let torsoRot = fwd * 0.10;
+   467→  let torsoDx = 0;
+   468→  const torsoLift = moving
+   469→    ? -Math.abs(Math.sin(phase)) * 4 * (0.4 + speedRatio)
+   470→    : Math.sin(t * 2.0 + hero.anim) * 1.5; // respiración en reposo
+   471→
+   472→  // --- poses de ataque por arquetipo ---
+   473→  if (lunging > 0) {
+   474→    // melé: torsión hacia adelante + zancada delantera
+   475→    torsoRot += 0.26 * lunging;
+   476→    torsoDx += 10 * lunging;
+   477→    legARot += -0.18 * lunging;
+   478→  }
+   479→  if (hero.recoil > 0) {
+   480→    // tirador/artillera: retroceso del torso
+   481→    torsoRot += -hero.recoil * 1.15;
+   482→    torsoDx += -hero.recoil * 14;
+   483→  }
+   484→  if (hero.spin > 0) {
+   485→    // arrojadizo: armado hacia atrás y látigo hacia adelante (sin giro completo)
+   486→    const q = 1 - Math.min(1, hero.spin / 0.28);
+   487→    const whip = q < 0.45 ? -0.48 * (q / 0.45) : -0.48 + 0.9 * easeOutCubic((q - 0.45) / 0.55);
+   488→    torsoRot += whip;
+   489→    torsoDx += whip * 15;
+   490→  }
+   491→  if (hero.castT > 0) {
+   492→    // invocador: arqueo hacia atrás al conjurar
+   493→    const cp = Math.min(1, 1 - hero.castT / 0.55);
+   494→    torsoRot += -0.13 * Math.sin(cp * Math.PI);
+   495→  }
+   496→
+   497→  const headRot =
+   498→    torsoRot * 0.5 +
+   499→    (moving ? Math.sin(phase - 0.9) * 0.06 * speedRatio : Math.sin(t * 1.3 + hero.anim) * 0.03);
+   500→
+   501→  const drawPart = (part: RigPart, rot: number, lift = 0, dxShift = 0, liftAll = 0) => {
+   502→    ctx.save();
+   503→    ctx.translate(part.dx + dxShift, part.dy + lift + liftAll);
+   504→    ctx.translate(part.px, part.py);
+   505→    ctx.rotate(rot);
+   506→    if (flash > 0) {
+   507→      ctx.globalCompositeOperation = 'lighter';
+   508→      ctx.globalAlpha = flash;
+   509→    }
+   510→    ctx.drawImage(part.img, -part.px, -part.py);
+   511→    ctx.restore();
+   512→  };
+   513→
+   514→  // orden: pierna trasera, pierna delantera, torso (encima de las caderas), cabeza
+   515→  drawPart(rig.parts.legB, legBRot, liftB);
+   516→  drawPart(rig.parts.legA, legARot, liftA);
+   517→  drawPart(rig.parts.torso, torsoRot, 0, torsoDx, torsoLift);
+   518→  drawPart(rig.parts.head, headRot, 0, torsoDx * 0.55, torsoLift);
+   519→
+   520→  ctx.restore();
+   521→}
+   522→
+   523→export function drawHeroSprite(
+   524→  ctx: CanvasRenderingContext2D,
+   525→  hero: HeroRuntime,
+   526→  t: number,
+   527→  art: HTMLCanvasElement | null,
+   528→  atkArt: HTMLCanvasElement | null,
+   529→  isActive = true,
+   530→  rig: HeroRig | null = null
+   531→): void {
+   532→  const el = ELEMENTS[hero.def.elements[0]];
+   533→  const running = Math.abs(hero.vx) > 12;
+   534→  const bob = rig ? 0 : running ? Math.abs(Math.sin(hero.anim * 12)) * -6 : Math.sin(hero.anim * 2.6) * 2.6;
+   535→  const attack = Math.max(0, hero.attackAnim);
+   536→  const lunging = attack > 0 ? Math.sin(Math.min(1, attack * 3.2) * Math.PI) : 0;
+   537→  const inAir = !hero.grounded;
+   538→  // levitación ligera al conjurar (invocadores / grimorios)
+   539→  const castLift = hero.castT > 0 ? Math.sin(Math.min(1, hero.castT / 0.55) * Math.PI) * 9 : 0;
+   540→
+   541→  // sombra que acompaña la zancada (se encoge con la pisada)
+   542→  const stride = rig ? Math.abs(Math.sin(hero.anim * (8 + Math.min(1, Math.abs(hero.vx) / 320) * 6.5))) : 0;
+   543→  drawShadow(ctx, hero.x, hero.y, 24 - (rig && running ? stride * 3 : 0), hero.grounded ? 0.34 : 0.16);
+   544→
+   545→  ctx.save();
+   546→  ctx.translate(hero.x, hero.y + (inAir ? 0 : bob) - castLift);
+   547→
+   548→  // Aura resplandeciente persistente del Burst (8s): +velocidad y +daño
+   549→  if (hero.auraT > 0) {
+   550→    const pulse = 0.6 + Math.sin(t * 7) * 0.4;
+   551→    ctx.save();
+   552→    const fade = Math.min(1, hero.auraT / 1.2);
+   553→    ctx.globalAlpha = 0.4 * pulse * fade;
+   554→    const ag = ctx.createRadialGradient(0, -46, 8, 0, -46, 62);
+   555→    ag.addColorStop(0, `${el.color}aa`);
+   556→    ag.addColorStop(1, `${el.color}00`);
+   557→    ctx.fillStyle = ag;
+   558→    ctx.beginPath();
+   559→    ctx.arc(0, -46, 62, 0, Math.PI * 2);
+   560→    ctx.fill();
+   561→    ctx.globalAlpha = 0.7 * fade;
+   562→    ctx.strokeStyle = el.color;
+   563→    ctx.lineWidth = 2;
+   564→    ctx.shadowColor = el.color;
+   565→    ctx.shadowBlur = 10;
+   566→    for (let k = 0; k < 3; k++) {
+   567→      const rr = 20 + k * 9 + Math.sin(t * 5 + k * 2) * 3;
+   568→      ctx.beginPath();
+   569→      ctx.ellipse(0, -46, rr * 0.72, rr, t * (1.4 + k * 0.5) + k, 0, Math.PI * 1.35);
+   570→      ctx.stroke();
+   571→    }
+   572→    ctx.restore();
+   573→  }
+   574→
+   575→  // Aura de Burst listo
+   576→  if (hero.burstCharge >= 100) {
+   577→    const pulse = 0.6 + Math.sin(t * 6) * 0.4;
+   578→    ctx.save();
+   579→    ctx.globalAlpha = 0.5 + pulse * 0.3;
+   580→    ctx.strokeStyle = el.color;
+   581→    ctx.lineWidth = 3;
+   582→    ctx.beginPath();
+   583→    ctx.ellipse(0, 2, 30 + pulse * 6, 11 + pulse * 2, 0, 0, Math.PI * 2);
+   584→    ctx.stroke();
+   585→    ctx.globalAlpha = 0.22;
+   586→    ctx.fillStyle = el.color;
+   587→    ctx.beginPath();
+   588→    ctx.ellipse(0, 2, 34, 14, 0, 0, Math.PI * 2);
+   589→    ctx.fill();
+   590→    ctx.restore();
+   591→  }
+   592→
+   593→  // círculo mágico al conjurar (arcane casters)
+   594→  if (hero.castT > 0) {
+   595→    ctx.save();
+   596→    ctx.globalAlpha = Math.min(1, hero.castT / 0.3) * 0.8;
+   597→    ctx.strokeStyle = el.color;
+   598→    ctx.shadowColor = el.color;
+   599→    ctx.shadowBlur = 8;
+   600→    ctx.lineWidth = 1.6;
+   601→    ctx.beginPath();
+   602→    ctx.ellipse(0, 3, 26, 9, 0, 0, Math.PI * 2);
+   603→    ctx.stroke();
+   604→    ctx.rotate(t * 6);
+   605→    ctx.beginPath();
+   606→    ctx.rect(-13, -5, 26, 10);
+   607→    ctx.stroke();
+   608→    ctx.restore();
+   609→  }
+   610→
+   611→  ctx.scale(hero.facing, 1);
+   612→  const speedRatio = Math.min(1, Math.abs(hero.vx) / 320);
+   613→  if (rig) {
+   614→    // ---- esqueleto articulado: zancadas reales, torso y cabeza animados
+   615→    // (las poses de inclinación/recoil/lunge las aplica el propio rig)
+   616→    drawRigged(ctx, hero, rig, t);
+   617→    if (hero.hitAnim > 0) {
+   618→      drawRigged(ctx, hero, rig, t, Math.min(1, hero.hitAnim * 4) * 0.5);
+   619→    }
+   620→  } else {
+   621→    if (speedRatio > 0.05) ctx.rotate(speedRatio * 0.085 * Math.sin(hero.anim * (9 + speedRatio * 7)) * 0.6 + speedRatio * 0.05);
+   622→    if (inAir) ctx.rotate(Math.max(-0.16, Math.min(0.16, hero.vy * 0.00035)));
+   623→    if (lunging > 0) ctx.translate(lunging * 16, -lunging * 4);
+   624→    // retroceso del disparo (tiradores / artillera)
+   625→    if (hero.recoil > 0) ctx.translate(-hero.recoil * 46, 0);
+   626→  }
+   627→
+   628→  const useAtk = attack > 0.08 && Boolean(atkArt);
+   629→  const chosen = useAtk ? atkArt : art;
+   630→  if (rig) {
+   631→    // el flash de daño lo dibuja drawRigged (capa aditiva sobre el esqueleto)
+   632→  } else if (chosen) {
+   633→    const ratio = chosen.width / chosen.height;
+   634→    // compresión al aterrizar (squash & stretch) y estirón en el aire
+   635→    let sy = 1;
+   636→    if (hero.landT < 0.18) sy = 1 - 0.16 * Math.sin((hero.landT / 0.18) * Math.PI);
+   637→    else if (inAir) sy = 1 + Math.min(0.09, Math.abs(hero.vy) * 0.00022);
+   638→    const h = HERO_BODY_H * (useAtk ? 1 + lunging * 0.05 : 1) * sy;
+   639→    const w = h * ratio;
+   640→    const x0 = -w * 0.5;
+   641→    const y0 = -h + 2;
+   642→    const flash = hero.hitAnim > 0 ? Math.min(1, hero.hitAnim * 4) : 0;
+   643→
+   644→    // ---- animación orgánica por tiras (cabeza lidera, torso ondea, idle respira)
+   645→    const movingBody = speedRatio > 0.08 || inAir;
+   646→    const lean = Math.max(-0.6, Math.min(1, (hero.vx * hero.facing) / 320)) * 13;
+   647→    const waveAmp = movingBody ? 1.5 + speedRatio * 2.4 : 0.55;
+   648→    const phase = movingBody
+   649→      ? hero.anim * (9 + speedRatio * 7)
+   650→      : hero.anim * 2.1 + Math.sin(hero.anim * 0.7) * 2;
+   651→    drawSpriteSlices(ctx, chosen, x0, y0, w, h, lean, waveAmp, phase);
+   652→
+   653→    // destello al recibir daño: capa aditiva (barata, sin ctx.filter)
+   654→    if (hero.hitAnim > 0) {
+   655→      ctx.save();
+   656→      ctx.globalCompositeOperation = 'lighter';
+   657→      ctx.globalAlpha = flash * 0.55;
+   658→      ctx.drawImage(chosen, x0, y0, w, h);
+   659→      ctx.restore();
+   660→    }
+   661→    // resplandor elemental al golpear
+   662→    if (useAtk) {
+   663→      ctx.save();
+   664→      ctx.globalCompositeOperation = 'lighter';
+   665→      ctx.globalAlpha = lunging * 0.32;
+   666→      ctx.drawImage(chosen, x0, y0, w, h);
+   667→      ctx.globalAlpha = lunging * 0.3;
+   668→      ctx.fillStyle = el.color;
+   669→      ctx.beginPath();
+   670→      ctx.ellipse(0, -h * 0.45, w * 0.32, h * 0.4, 0, 0, Math.PI * 2);
+   671→      ctx.fill();
+   672→      ctx.restore();
+   673→    }
+   674→  } else {
+   675→    // Sin archivo todavía: marcador abstracto de espíritu (sin rostro)
+   676→    const flick = 0.8 + Math.sin(t * 5 + hero.anim) * 0.2;
+   677→    ctx.save();
+   678→    ctx.translate(0, -34);
+   679→    ctx.globalAlpha = 0.9;
+   680→    ctx.fillStyle = el.color;
+   681→    ctx.shadowColor = el.color;
+   682→    ctx.shadowBlur = 18 * flick;
+   683→    ctx.beginPath();
+   684→    ctx.moveTo(0, -26 * flick);
+   685→    ctx.lineTo(16 * flick, 0);
+   686→    ctx.lineTo(0, 26 * flick);
+   687→    ctx.lineTo(-16 * flick, 0);
+   688→    ctx.closePath();
+   689→    ctx.fill();
+   690→    ctx.shadowBlur = 0;
+   691→    ctx.fillStyle = '#ffffff';
+   692→    ctx.font = '700 15px "Trebuchet MS", sans-serif';
+   693→    ctx.textAlign = 'center';
+   694→    ctx.fillText(el.icon, 0, 5);
+   695→    ctx.restore();
+   696→  }
+   697→
+   698→  // Estela de esquiva
+   699→  if (hero.flash > 0.2) {
+   700→    ctx.save();
+   701→    ctx.globalAlpha = hero.flash * 0.45;
+   702→    ctx.globalCompositeOperation = 'lighter';
+   703→    if (art) {
+   704→      const ratio = art.width / art.height;
+   705→      const h = HERO_BODY_H;
+   706→      const w = h * ratio;
+   707→      ctx.drawImage(art, -w * 0.5 - hero.facing * 20, -h + 2, w, h);
+   708→    }
+   709→    ctx.restore();
+   710→  }
+   711→
+   712→  ctx.restore();
+   713→
+   714→  // Nombre y flecha del héroe activo únicamente
+   715→  if (isActive) {
+   716→    ctx.save();
+   717→    ctx.font = '800 11px "Trebuchet MS", sans-serif';
+   718→    ctx.textAlign = 'center';
+   719→    const nm = hero.def.name.toUpperCase();
+   720→    ctx.fillStyle = 'rgba(2,1,8,0.6)';
+   721→    const tw = ctx.measureText(nm).width;
+   722→    roundRect(ctx, hero.x - tw / 2 - 7, hero.y - HERO_BODY_H - 24, tw + 14, 16, 8);
+   723→    ctx.fill();
+   724→    ctx.fillStyle = '#ffe08a';
+   725→    ctx.fillText(nm, hero.x, hero.y - HERO_BODY_H - 12);
+   726→    ctx.beginPath();
+   727→    ctx.moveTo(hero.x - 5, hero.y - HERO_BODY_H - 7);
+   728→    ctx.lineTo(hero.x + 5, hero.y - HERO_BODY_H - 7);
+   729→    ctx.lineTo(hero.x, hero.y - HERO_BODY_H - 1);
+   730→    ctx.closePath();
+   731→    ctx.fill();
+   732→    ctx.restore();
+   733→  }
+   734→}
+   735→
+   736→// ---------------------------------------------------------------------------
+   737→// Enemigos: demonios abstractos animados
+   738→// ---------------------------------------------------------------------------
+   739→
+   740→export function drawEnemySprite(ctx: CanvasRenderingContext2D, e: EnemyRuntime, t: number, art: HTMLCanvasElement | null = null): void {
+   741→  const walk = Math.sin(t * 9 + e.seed * 40);
+   742→  const s = e.size / 22;
+   743→
+   744→  if (art) {
+   745→    // Arte IA de cuerpo entero (PNG recortado)
+   746→    drawShadow(ctx, e.x, e.y, e.size * 1.15, e.flying ? 0.16 : 0.3);
+   747→    ctx.save();
+   748→    ctx.translate(e.x, e.y);
+   749→    ctx.scale(e.facing, 1);
+   750→    if (!e.flying) ctx.rotate(Math.sin(t * 9 + e.seed * 30) * 0.04);
+   751→    const h = e.size * (e.boss ? 3.1 : 3.3);
+   752→    const w = h * (art.width / art.height);
+   753→    const flyBob = e.flying ? Math.sin(t * 3 + e.seed * 25) * 4 : 0;
+   754→    if (e.hitFlash > 0) ctx.filter = 'brightness(1.8) saturate(0.4)';
+   755→    ctx.drawImage(art, -w * 0.5, -h + flyBob, w, h);
+   756→    ctx.filter = 'none';
+   757→    if (e.attackAnim > 0) {
+   758→      ctx.save();
+   759→      ctx.globalCompositeOperation = 'lighter';
+   760→      ctx.globalAlpha = 0.35;
+   761→      ctx.filter = `brightness(1.6) drop-shadow(0 0 12px ${ELEMENTS[e.element].color})`;
+   762→      ctx.drawImage(art, -w * 0.5, -h + flyBob, w, h);
+   763→      ctx.restore();
+   764→    }
+   765→    ctx.restore();
+   766→  } else {
+   767→    drawVectorDemon(ctx, e, t, walk, s);
+   768→  }
+   769→
+   770→  // barra de vida (estilo GrandChase: verde)
+   771→  if (e.hp < e.maxHp) {
+   772→    const w = e.boss ? 64 : 40;
+   773→    const pct = Math.max(0, e.hp / e.maxHp);
+   774→    const yy = e.y - (e.flying ? 66 : e.boss ? 92 : 58) - (art ? e.size * 0.9 : 0) - (e.defId === 'caster' ? 8 : 0);
+   775→    ctx.save();
+   776→    ctx.fillStyle = 'rgba(4,2,10,0.72)';
+   777→    roundRect(ctx, e.x - w / 2 - 2, yy - 5, w + 4, 8, 3);
+   778→    ctx.fill();
+   779→    ctx.fillStyle = pct > 0.5 ? '#7dff8a' : pct > 0.25 ? '#ffd166' : '#ff4d6d';
+   780→    roundRect(ctx, e.x - w / 2, yy - 3.4, Math.max(1, w * pct), 4.8, 2);
+   781→    ctx.fill();
+   782→    ctx.restore();
+   783→  }
+   784→
+   785→  // aturdido: estrellas orbitando
+   786→  if (e.stun > 0) {
+   787→    for (let i = 0; i < 3; i++) {
+   788→      const a = t * 5 + (i * Math.PI * 2) / 3;
+   789→      const sx = e.x + Math.cos(a) * 16;
+   790→      const sy = e.y - (e.boss ? 96 : 62) + Math.sin(a) * 6;
+   791→      ctx.fillStyle = '#ffd166';
+   792→      ctx.font = '700 12px sans-serif';
+   793→      ctx.textAlign = 'center';
+   794→      ctx.fillText('★', sx, sy);
+   795→    }
+   796→  }
+   797→  // veneno
+   798→  if (e.dot) {
+   799→    ctx.fillStyle = 'rgba(125,255,106,0.8)';
+   800→    for (let i = 0; i < 3; i++) {
+   801→      const a = t * 4 + i * 2.1;
+   802→      ctx.beginPath();
+   803→      ctx.arc(e.x + Math.cos(a) * 14, e.y - 20 + Math.sin(a) * 8, 2.2, 0, Math.PI * 2);
+   804→      ctx.fill();
+   805→    }
+   806→  }
+   807→}
+   808→
+   809→/** Demonio vectorial procedural (fallback sin arte). */
+   810→function drawVectorDemon(ctx: CanvasRenderingContext2D, e: EnemyRuntime, t: number, walk: number, s: number): void {
+   811→  const bodyColor = e.hitFlash > 0 ? '#ffffff' : e.color;
+   812→  const darkColor = e.hitFlash > 0 ? '#ffd6de' : shade(e.color, -0.42);
+   813→  const glowColor = e.hitFlash > 0 ? '#ffffff' : '#ffe08a';
+   814→
+   815→  drawShadow(ctx, e.x, e.y, e.size * 1.15, e.flying ? 0.16 : 0.3);
+   816→
+   817→  ctx.save();
+   818→  ctx.translate(e.x, e.y);
+   819→  ctx.scale(e.facing, 1);
+   820→
+   821→  switch (e.defId) {
+   822→    case 'imp': {
+   823→      const flap = Math.sin(t * 16 + e.seed * 30);
+   824→      // alas
+   825→      ctx.fillStyle = darkColor;
+   826→      for (const dir of [-1, 1]) {
+   827→        ctx.save();
+   828→        ctx.translate(-4 * s, -26 * s);
+   829→        ctx.rotate(dir * (0.5 + flap * 0.35));
+   830→        ctx.beginPath();
+   831→        ctx.ellipse(0, -6 * s, 5 * s, 13 * s, 0, 0, Math.PI * 2);
+   832→        ctx.fill();
+   833→        ctx.restore();
+   834→      }
+   835→      // piernas
+   836→      ctx.strokeStyle = darkColor;
+   837→      ctx.lineWidth = 3.4 * s;
+   838→      for (const off of [-5, 5]) {
+   839→        ctx.beginPath();
+   840→        ctx.moveTo(off * s, -12 * s);
+   841→        ctx.lineTo(off * s + walk * 4 * s, 0);
+   842→        ctx.stroke();
+   843→      }
+   844→      // cuerpo
+   845→      ctx.fillStyle = bodyColor;
+   846→      ctx.beginPath();
+   847→      ctx.ellipse(0, -20 * s + walk * s, 11 * s, 12 * s, 0, 0, Math.PI * 2);
+   848→      ctx.fill();
+   849→      // cuernos
+   850→      ctx.strokeStyle = '#2a1018';
+   851→      ctx.lineWidth = 3 * s;
+   852→      ctx.beginPath();
+   853→      ctx.moveTo(-6 * s, -29 * s);
+   854→      ctx.quadraticCurveTo(-9 * s, -36 * s, -4 * s, -37 * s);
+   855→      ctx.moveTo(6 * s, -29 * s);
+   856→      ctx.quadraticCurveTo(9 * s, -36 * s, 4 * s, -37 * s);
+   857→      ctx.stroke();
+   858→      // ojos
+   859→      ctx.fillStyle = glowColor;
+   860→      ctx.beginPath();
+   861→      ctx.arc(-4 * s, -22 * s, 2.2 * s, 0, Math.PI * 2);
+   862→      ctx.arc(4 * s, -22 * s, 2.2 * s, 0, Math.PI * 2);
+   863→      ctx.fill();
+   864→      // cola
+   865→      ctx.strokeStyle = bodyColor;
+   866→      ctx.lineWidth = 2.6 * s;
+   867→      ctx.beginPath();
+   868→      ctx.moveTo(-8 * s, -16 * s);
+   869→      ctx.quadraticCurveTo(-16 * s, -12 * s, -13 * s, -4 * s);
+   870→      ctx.stroke();
+   871→      break;
+   872→    }
+   873→    case 'stalker': {
+   874→      const sway = Math.sin(t * 7 + e.seed * 20) * 2;
+   875→      ctx.fillStyle = bodyColor;
+   876→      // cuerpo encorvado
+   877→      ctx.beginPath();
+   878→      ctx.moveTo(-9 * s, 0);
+   879→      ctx.quadraticCurveTo(-12 * s, -34 * s + sway, 0, -40 * s);
+   880→      ctx.quadraticCurveTo(12 * s, -34 * s + sway, 9 * s, 0);
+   881→      ctx.closePath();
+   882→      ctx.fill();
+   883→      // pinchos
+   884→      ctx.strokeStyle = darkColor;
+   885→      ctx.lineWidth = 2.6 * s;
+   886→      for (let i = 0; i < 3; i++) {
+   887→        ctx.beginPath();
+   888→        ctx.moveTo(-6 * s + i * 6 * s, -30 * s + sway);
+   889→        ctx.lineTo(-4 * s + i * 6 * s, -44 * s - i * 3 * s);
+   890→        ctx.stroke();
+   891→      }
+   892→      // garras
+   893→      ctx.strokeStyle = glowColor;
+   894→      ctx.lineWidth = 2.2 * s;
+   895→      ctx.beginPath();
+   896→      ctx.moveTo(8 * s, -26 * s);
+   897→      ctx.lineTo(16 * s, -20 * s + walk * 3 * s);
+   898→      ctx.stroke();
+   899→      // ojo único
+   900→      ctx.fillStyle = glowColor;
+   901→      ctx.beginPath();
+   902→      ctx.ellipse(2 * s, -34 * s + sway, 3.4 * s, 2.4 * s, 0, 0, Math.PI * 2);
+   903→      ctx.fill();
+   904→      break;
+   905→    }
+   906→    case 'brute': {
+   907→      const breathe = Math.sin(t * 3.4 + e.seed * 15) * 1.6;
+   908→      // piernas toscas
+   909→      ctx.fillStyle = darkColor;
+   910→      ctx.fillRect(-12 * s, -14 * s, 9 * s, 14 * s + walk * 2 * s);
+   911→      ctx.fillRect(3 * s, -14 * s, 9 * s, 14 * s - walk * 2 * s);
+   912→      // cuerpo rocoso
+   913→      ctx.fillStyle = bodyColor;
+   914→      ctx.beginPath();
+   915→      ctx.moveTo(-16 * s, -12 * s);
+   916→      ctx.quadraticCurveTo(-20 * s, -34 * s + breathe, -6 * s, -40 * s + breathe);
+   917→      ctx.quadraticCurveTo(12 * s, -46 * s + breathe, 17 * s, -30 * s + breathe);
+   918→      ctx.quadraticCurveTo(20 * s, -10 * s, 12 * s, -10 * s);
+   919→      ctx.closePath();
+   920→      ctx.fill();
+   921→      // grietas brillantes
+   922→      ctx.strokeStyle = ELEMENTS[e.element].color;
+   923→      ctx.globalAlpha = 0.85;
+   924→      ctx.lineWidth = 2 * s;
+   925→      ctx.beginPath();
+   926→      ctx.moveTo(-6 * s, -32 * s);
+   927→      ctx.lineTo(-2 * s, -24 * s);
+   928→      ctx.lineTo(-7 * s, -16 * s);
+   929→      ctx.moveTo(6 * s, -34 * s);
+   930→      ctx.lineTo(9 * s, -24 * s);
+   931→      ctx.stroke();
+   932→      ctx.globalAlpha = 1;
+   933→      // ojos pequeños hundidos
+   934→      ctx.fillStyle = glowColor;
+   935→      ctx.beginPath();
+   936→      ctx.arc(2 * s, -36 * s + breathe, 2 * s, 0, Math.PI * 2);
+   937→      ctx.arc(9 * s, -34 * s + breathe, 2 * s, 0, Math.PI * 2);
+   938→      ctx.fill();
+   939→      break;
+   940→    }
+   941→    case 'caster': {
+   942→      const hover = Math.sin(t * 3 + e.seed * 25) * 4;
+   943→      ctx.translate(0, hover);
+   944→      // círculo mágico
+   945→      ctx.save();
+   946→      ctx.globalAlpha = 0.5;
+   947→      ctx.strokeStyle = ELEMENTS[e.element].color;
+   948→      ctx.lineWidth = 1.6;
+   949→      ctx.beginPath();
+   950→      ctx.ellipse(0, 8, 20 * s, 7 * s, 0, 0, Math.PI * 2);
+   951→      ctx.stroke();
+   952→      ctx.rotate(t * 2);
+   953→      ctx.beginPath();
+   954→      ctx.rect(-12 * s, -12 * s, 24 * s, 24 * s);
+   955→      ctx.stroke();
+   956→      ctx.restore();
+   957→      // alas
+   958→      ctx.fillStyle = darkColor;
+   959→      const flap = Math.sin(t * 12 + e.seed * 30);
+   960→      for (const dir of [-1, 1]) {
+   961→        ctx.save();
+   962→        ctx.translate(0, -30 * s);
+   963→        ctx.rotate(dir * (0.4 + flap * 0.3));
+   964→        ctx.beginPath();
+   965→        ctx.ellipse(dir * 12 * s, -4 * s, 14 * s, 5 * s, 0, 0, Math.PI * 2);
+   966→        ctx.fill();
+   967→        ctx.restore();
+   968→      }
+   969→      // ojo gigante
+   970→      ctx.fillStyle = bodyColor;
+   971→      ctx.beginPath();
+   972→      ctx.ellipse(0, -26 * s, 13 * s, 15 * s, 0, 0, Math.PI * 2);
+   973→      ctx.fill();
+   974→      ctx.fillStyle = '#f8f4ff';
+   975→      ctx.beginPath();
+   976→      ctx.ellipse(0, -26 * s, 8 * s, 9 * s, 0, 0, Math.PI * 2);
+   977→      ctx.fill();
+   978→      ctx.fillStyle = ELEMENTS[e.element].color;
+   979→      ctx.beginPath();
+   980→      ctx.arc(0, -26 * s, 4.4 * s, 0, Math.PI * 2);
+   981→      ctx.fill();
+   982→      ctx.fillStyle = '#0a0410';
+   983→      ctx.beginPath();
+   984→      ctx.arc(0, -26 * s, 2 * s, 0, Math.PI * 2);
+   985→      ctx.fill();
+   986→      // pestañas/tentáculos
+   987→      ctx.strokeStyle = darkColor;
+   988→      ctx.lineWidth = 2 * s;
+   989→      for (let i = 0; i < 4; i++) {
+   990→        const a = -0.6 + i * 0.4 + Math.sin(t * 6 + i) * 0.1;
+   991→        ctx.beginPath();
+   992→        ctx.moveTo(Math.cos(a - Math.PI) * 11 * s, -26 * s + Math.sin(a - Math.PI) * 12 * s);
+   993→        ctx.lineTo(Math.cos(a - Math.PI) * 17 * s, -26 * s + Math.sin(a - Math.PI) * 19 * s);
+   994→        ctx.stroke();
+   995→      }
+   996→      break;
+   997→    }
+   998→    default: {
+   999→      // jefe: demonio coronado con alas y aura
+  1000→      const breathe = Math.sin(t * 3 + e.seed * 10) * 2;
+  1001→      const flap = Math.sin(t * 8 + e.seed * 20);
+  1002→      ctx.save();
+  1003→      ctx.globalAlpha = 0.24;
+  1004→      ctx.fillStyle = ELEMENTS[e.element].color;
+  1005→      ctx.beginPath();
+  1006→      ctx.arc(0, -34 * s, 34 * s, 0, Math.PI * 2);
+  1007→      ctx.fill();
+  1008→      ctx.restore();
+  1009→      // alas grandes
+  1010→      ctx.fillStyle = darkColor;
+  1011→      for (const dir of [-1, 1]) {
+  1012→        ctx.save();
+  1013→        ctx.translate(0, -52 * s);
+  1014→        ctx.rotate(dir * (0.35 + flap * 0.22));
+  1015→        ctx.beginPath();
+  1016→        ctx.moveTo(0, 0);
+  1017→        ctx.quadraticCurveTo(dir * 30 * s, -26 * s, dir * 38 * s, 4 * s);
+  1018→        ctx.quadraticCurveTo(dir * 22 * s, 8 * s, 0, 8 * s);
+  1019→        ctx.closePath();
+  1020→        ctx.fill();
+  1021→        ctx.restore();
+  1022→      }
+  1023→      // piernas
+  1024→      ctx.strokeStyle = darkColor;
+  1025→      ctx.lineWidth = 5 * s;
+  1026→      for (const off of [-8, 8]) {
+  1027→        ctx.beginPath();
+  1028→        ctx.moveTo(off * s, -24 * s);
+  1029→        ctx.lineTo(off * s + walk * 3 * s, 0);
+  1030→        ctx.stroke();
+  1031→      }
+  1032→      // torso
+  1033→      ctx.fillStyle = bodyColor;
+  1034→      ctx.beginPath();
+  1035→      ctx.moveTo(-13 * s, -22 * s);
+  1036→      ctx.quadraticCurveTo(-17 * s, -52 * s + breathe, 0, -58 * s + breathe);
+  1037→      ctx.quadraticCurveTo(17 * s, -52 * s + breathe, 13 * s, -22 * s);
+  1038→      ctx.closePath();
+  1039→      ctx.fill();
+  1040→      // cuernos coronados
+  1041→      ctx.strokeStyle = '#1a0a12';
+  1042→      ctx.lineWidth = 3.4 * s;
+  1043→      ctx.beginPath();
+  1044→      ctx.moveTo(-7 * s, -56 * s + breathe);
+  1045→      ctx.quadraticCurveTo(-14 * s, -70 * s, -5 * s, -72 * s);
+  1046→      ctx.moveTo(7 * s, -56 * s + breathe);
+  1047→      ctx.quadraticCurveTo(14 * s, -70 * s, 5 * s, -72 * s);
+  1048→      ctx.stroke();
+  1049→      // ojos ardientes
+  1050→      ctx.fillStyle = glowColor;
+  1051→      ctx.save();
+  1052→      ctx.shadowColor = glowColor;
+  1053→      ctx.shadowBlur = 10;
+  1054→      ctx.beginPath();
+  1055→      ctx.arc(-5 * s, -50 * s + breathe, 2.6 * s, 0, Math.PI * 2);
+  1056→      ctx.arc(5 * s, -50 * s + breathe, 2.6 * s, 0, Math.PI * 2);
+  1057→      ctx.fill();
+  1058→      ctx.restore();
+  1059→      break;
+  1060→    }
+  1061→  }
+  1062→  ctx.restore();
+  1063→
+  1064→  // barra de vida (estilo GrandChase: verde)
+  1065→  if (e.hp < e.maxHp) {
+  1066→    const w = e.boss ? 64 : 40;
+  1067→    const pct = Math.max(0, e.hp / e.maxHp);
+  1068→    const yy = e.y - (e.flying ? 66 : e.boss ? 92 : 58) - (e.defId === 'caster' ? 8 : 0);
+  1069→    ctx.save();
+  1070→    ctx.fillStyle = 'rgba(4,2,10,0.72)';
+  1071→    roundRect(ctx, e.x - w / 2 - 2, yy - 5, w + 4, 8, 3);
+  1072→    ctx.fill();
+  1073→    ctx.fillStyle = pct > 0.5 ? '#7dff8a' : pct > 0.25 ? '#ffd166' : '#ff4d6d';
+  1074→    roundRect(ctx, e.x - w / 2, yy - 3.4, Math.max(1, w * pct), 4.8, 2);
+  1075→    ctx.fill();
+  1076→    ctx.restore();
+  1077→  }
+  1078→
+  1079→  // aturdido: estrellas orbitando
+  1080→  if (e.stun > 0) {
+  1081→    for (let i = 0; i < 3; i++) {
+  1082→      const a = t * 5 + (i * Math.PI * 2) / 3;
+  1083→      const sx = e.x + Math.cos(a) * 16;
+  1084→      const sy = e.y - (e.boss ? 96 : 62) + Math.sin(a) * 6;
+  1085→      ctx.fillStyle = '#ffd166';
+  1086→      ctx.font = '700 12px sans-serif';
+  1087→      ctx.textAlign = 'center';
+  1088→      ctx.fillText('★', sx, sy);
+  1089→    }
+  1090→  }
+  1091→  // veneno
+  1092→  if (e.dot) {
+  1093→    ctx.fillStyle = 'rgba(125,255,106,0.8)';
+  1094→    for (let i = 0; i < 3; i++) {
+  1095→      const a = t * 4 + i * 2.1;
+  1096→      ctx.beginPath();
+  1097→      ctx.arc(e.x + Math.cos(a) * 14, e.y - 20 + Math.sin(a) * 8, 2.2, 0, Math.PI * 2);
+  1098→      ctx.fill();
+  1099→    }
+  1100→  }
+  1101→}
+  1102→
+  1103→function shade(hex: string, amount: number): string {
+  1104→  const m = hex.replace('#', '');
+  1105→  const num = parseInt(m.length === 3 ? m.split('').map((c) => c + c).join('') : m, 16);
+  1106→  const r = Math.max(0, Math.min(255, ((num >> 16) & 255) + Math.round(255 * amount)));
+  1107→  const g = Math.max(0, Math.min(255, ((num >> 8) & 255) + Math.round(255 * amount)));
+  1108→  const b = Math.max(0, Math.min(255, (num & 255) + Math.round(255 * amount)));
+  1109→  return `rgb(${r},${g},${b})`;
+  1110→}
+  1111→
+  1112→// ---------------------------------------------------------------------------
+  1113→// Invocados, proyectiles y partículas
+  1114→// ---------------------------------------------------------------------------
+  1115→
+  1116→export function drawSummon(ctx: CanvasRenderingContext2D, s: Summon, t: number): void {
+  1117→  const pulse = 0.85 + Math.sin(t * 7 + s.x) * 0.15;
+  1118→  ctx.save();
+  1119→  ctx.globalAlpha = Math.min(1, s.life / 0.6);
+  1120→  ctx.fillStyle = s.color;
+  1121→  ctx.shadowColor = s.color;
+  1122→  ctx.shadowBlur = 14;
+  1123→  ctx.beginPath();
+  1124→  ctx.arc(s.x, s.y - 26, 8 * pulse, 0, Math.PI * 2);
+  1125→  ctx.fill();
+  1126→  ctx.shadowBlur = 0;
+  1127→  ctx.fillStyle = 'rgba(255,255,255,0.9)';
+  1128→  ctx.beginPath();
+  1129→  ctx.arc(s.x - 2, s.y - 29, 2.6, 0, Math.PI * 2);
+  1130→  ctx.fill();
+  1131→  const a = t * 4 + s.x;
+  1132→  ctx.fillStyle = s.color;
+  1133→  ctx.globalAlpha *= 0.7;
+  1134→  ctx.beginPath();
+  1135→  ctx.arc(s.x + Math.cos(a) * 13, s.y - 30 + Math.sin(a) * 5, 2, 0, Math.PI * 2);
+  1136→  ctx.fill();
+  1137→  ctx.restore();
+  1138→}
+  1139→
+  1140→export function drawProjectileSprite(ctx: CanvasRenderingContext2D, p: Projectile): void {
+  1141→  ctx.save();
+  1142→  ctx.translate(p.x, p.y);
+  1143→  const ang = Math.atan2(p.vy, p.vx);
+  1144→  const spinning = Boolean(p.spinR);
+  1145→  const rot = spinning ? ((p.life * 997) % 6.283) * (p.spinR ?? 1) * 0.7 + ang : ang;
+  1146→  ctx.rotate(rot);
+  1147→  // estela
+  1148→  ctx.globalAlpha = 0.4;
+  1149→  ctx.fillStyle = p.color;
+  1150→  ctx.beginPath();
+  1151→  ctx.moveTo(-p.radius * (p.kind === 'ray' ? 8 : 3.2), 0);
+  1152→  ctx.lineTo(0, -p.radius * 0.7);
+  1153→  ctx.lineTo(0, p.radius * 0.7);
+  1154→  ctx.closePath();
+  1155→  ctx.fill();
+  1156→  ctx.globalAlpha = 1;
+  1157→  ctx.shadowColor = p.color;
+  1158→  ctx.shadowBlur = 10;
+  1159→  switch (p.kind) {
+  1160→    case 'shuriken': {
+  1161→      // estrella de 4 puntas giratoria (Aria)
+  1162→      ctx.fillStyle = '#eaf6ff';
+  1163→      ctx.beginPath();
+  1164→      for (let i = 0; i < 4; i++) {
+  1165→        const a = (i / 4) * Math.PI * 2;
+  1166→        ctx.lineTo(Math.cos(a) * p.radius * 2.1, Math.sin(a) * p.radius * 2.1);
+  1167→        ctx.lineTo(Math.cos(a + Math.PI / 4) * p.radius * 0.7, Math.sin(a + Math.PI / 4) * p.radius * 0.7);
+  1168→      }
+  1169→      ctx.closePath();
+  1170→      ctx.fill();
+  1171→      ctx.fillStyle = p.color;
+  1172→      ctx.beginPath();
+  1173→      ctx.arc(0, 0, p.radius * 0.6, 0, Math.PI * 2);
+  1174→      ctx.fill();
+  1175→      break;
+  1176→    }
+  1177→    case 'card': {
+  1178→      // naipe cargado (Alucia)
+  1179→      ctx.fillStyle = '#fff6fa';
+  1180→      roundRect(ctx, -p.radius * 0.9, -p.radius * 1.4, p.radius * 1.8, p.radius * 2.8, 2);
+  1181→      ctx.fill();
+  1182→      ctx.fillStyle = p.color;
+  1183→      roundRect(ctx, -p.radius * 0.62, -p.radius * 1.12, p.radius * 1.24, p.radius * 2.24, 2);
+  1184→      ctx.fill();
+  1185→      ctx.fillStyle = '#ffffff';
+  1186→      ctx.font = `700 ${p.radius * 1.2}px serif`;
+  1187→      ctx.textAlign = 'center';
+  1188→      ctx.fillText(p.element === 'lightning' ? '⚡' : '✦', 0, p.radius * 0.5);
+  1189→      break;
+  1190→    }
+  1191→    case 'grenade': {
+  1192→      // granada parabólica (Yuri)
+  1193→      ctx.fillStyle = '#3d4436';
+  1194→      ctx.beginPath();
+  1195→      ctx.arc(0, 0, p.radius * 1.15, 0, Math.PI * 2);
+  1196→      ctx.fill();
+  1197→      ctx.fillStyle = p.color;
+  1198→      ctx.fillRect(-p.radius * 1.15, -p.radius * 0.24, p.radius * 2.3, p.radius * 0.48);
+  1199→      ctx.fillStyle = Math.sin(p.life * 30) > 0 ? '#ff4d4d' : '#7dffb0';
+  1200→      ctx.beginPath();
+  1201→      ctx.arc(0, -p.radius * 1.3, p.radius * 0.3, 0, Math.PI * 2);
+  1202→      ctx.fill();
+  1203→      break;
+  1204→    }
+  1205→    case 'ray': {
+  1206→      // rayo de alta velocidad (Nova / Lucia)
+  1207→      const g = ctx.createLinearGradient(-p.radius * 9, 0, p.radius * 3, 0);
+  1208→      g.addColorStop(0, `${p.color}00`);
+  1209→      g.addColorStop(0.7, p.color);
+  1210→      g.addColorStop(1, '#ffffff');
+  1211→      ctx.fillStyle = g;
+  1212→      roundRect(ctx, -p.radius * 9, -p.radius * 0.8, p.radius * 12, p.radius * 1.6, p.radius * 0.8);
+  1213→      ctx.fill();
+  1214→      ctx.fillStyle = '#ffffff';
+  1215→      ctx.beginPath();
+  1216→      ctx.arc(p.radius * 2.2, 0, p.radius * 0.9, 0, Math.PI * 2);
+  1217→      ctx.fill();
+  1218→      break;
+  1219→    }
+  1220→    case 'orb': {
+  1221→      // orbe mágico (Jauren / Mercireless)
+  1222→      ctx.fillStyle = p.color;
+  1223→      ctx.beginPath();
+  1224→      ctx.arc(0, 0, p.radius * 1.25, 0, Math.PI * 2);
+  1225→      ctx.fill();
+  1226→      ctx.fillStyle = 'rgba(6,4,12,0.85)';
+  1227→      ctx.beginPath();
+  1228→      ctx.arc(0, 0, p.radius * 0.62, 0, Math.PI * 2);
+  1229→      ctx.fill();
+  1230→      ctx.strokeStyle = '#ffffff';
+  1231→      ctx.lineWidth = 1;
+  1232→      ctx.beginPath();
+  1233→      ctx.arc(0, 0, p.radius * 1.5, ang * 2, ang * 2 + 1.4);
+  1234→      ctx.stroke();
+  1235→      break;
+  1236→    }
+  1237→    case 'wave': {
+  1238→      // onda cortante de lanza (Seres)
+  1239→      ctx.strokeStyle = p.color;
+  1240→      ctx.lineWidth = 2.6;
+  1241→      ctx.shadowBlur = 12;
+  1242→      ctx.beginPath();
+  1243→      ctx.arc(0, 0, p.radius * 2.4, -1.1, 1.1);
+  1244→      ctx.stroke();
+  1245→      ctx.globalAlpha = 0.6;
+  1246→      ctx.beginPath();
+  1247→      ctx.arc(0, 0, p.radius * 1.5, -0.9, 0.9);
+  1248→      ctx.stroke();
+  1249→      break;
+  1250→    }
+  1251→    default: {
+  1252→      // bala elemental clásica
+  1253→      ctx.fillStyle = p.color;
+  1254→      ctx.beginPath();
+  1255→      ctx.arc(0, 0, p.radius, 0, Math.PI * 2);
+  1256→      ctx.fill();
+  1257→      ctx.fillStyle = 'rgba(255,255,255,0.85)';
+  1258→      ctx.beginPath();
+  1259→      ctx.arc(-p.radius * 0.25, -p.radius * 0.3, p.radius * 0.4, 0, Math.PI * 2);
+  1260→      ctx.fill();
+  1261→    }
+  1262→  }
+  1263→  ctx.restore();
+  1264→}
+  1265→
+  1266→export function drawParticle(ctx: CanvasRenderingContext2D, p: Particle): void {
+  1267→  const lifeRatio = Math.max(0, p.life / p.maxLife);
+  1268→  ctx.save();
+  1269→  ctx.globalAlpha = Math.min(1, lifeRatio * 1.6);
+  1270→  if (p.kind === 'text') {
+  1271→    ctx.font = `${p.angle && p.angle > 0 ? 800 : 700} ${p.angle && p.angle > 0 ? 17 : 13}px "Trebuchet MS", sans-serif`;
+  1272→    ctx.textAlign = 'center';
+  1273→    ctx.lineWidth = 3;
+  1274→    ctx.strokeStyle = 'rgba(2,1,8,0.85)';
+  1275→    ctx.strokeText(p.text ?? '', p.x, p.y);
+  1276→    ctx.fillStyle = p.color;
+  1277→    ctx.fillText(p.text ?? '', p.x, p.y);
+  1278→  } else if (p.kind === 'ring') {
+  1279→    ctx.strokeStyle = p.color;
+  1280→    ctx.lineWidth = 3.4;
+  1281→    ctx.beginPath();
+  1282→    ctx.arc(p.x, p.y, p.size * (1 - lifeRatio) * 2.6 + 4, 0, Math.PI * 2);
+  1283→    ctx.stroke();
+  1284→  } else if (p.kind === 'slash') {
+  1285→    ctx.strokeStyle = p.color;
+  1286→    ctx.lineWidth = 3;
+  1287→    ctx.rotate(p.angle ?? 0);
+  1288→    ctx.beginPath();
+  1289→    ctx.arc(0, 0, p.size, -0.7, 0.7);
+  1290→    ctx.stroke();
+  1291→  } else if (p.kind === 'smoke') {
+  1292→    ctx.globalAlpha *= 0.34;
+  1293→    ctx.fillStyle = p.color;
+  1294→    ctx.beginPath();
+  1295→    ctx.arc(p.x, p.y, p.size * (1.6 - lifeRatio), 0, Math.PI * 2);
+  1296→    ctx.fill();
+  1297→  } else if (p.kind === 'arcane') {
+  1298→    // círculo arcano giratorio (grimorios / invocaciones / explosiones)
+  1299→    const rot = (p.spin ?? 4) * (p.maxLife - p.life);
+  1300→    ctx.translate(p.x, p.y);
+  1301→    ctx.rotate(rot);
+  1302→    ctx.strokeStyle = p.color;
+  1303→    ctx.lineWidth = 2.2;
+  1304→    ctx.shadowColor = p.color;
+  1305→    ctx.shadowBlur = 9;
+  1306→    const r = p.size * (1.15 - lifeRatio * 0.5);
+  1307→    ctx.beginPath();
+  1308→    ctx.arc(0, 0, r, 0, Math.PI * 2);
+  1309→    ctx.stroke();
+  1310→    ctx.save();
+  1311→    ctx.scale(1, 0.4);
+  1312→    ctx.beginPath();
+  1313→    ctx.arc(0, 0, r * 0.8, 0, Math.PI * 2);
+  1314→    ctx.stroke();
+  1315→    ctx.restore();
+  1316→    // runas orbitando
+  1317→    ctx.fillStyle = '#ffffff';
+  1318→    for (let i = 0; i < 4; i++) {
+  1319→      const a = rot * 1.6 + (i / 4) * Math.PI * 2;
+  1320→      ctx.beginPath();
+  1321→      ctx.arc(Math.cos(a) * r, Math.sin(a) * r, 1.8, 0, Math.PI * 2);
+  1322→      ctx.fill();
+  1323→    }
+  1324→  } else {
+  1325→    ctx.fillStyle = p.color;
+  1326→    ctx.shadowColor = p.color;
+  1327→    ctx.shadowBlur = 6;
+  1328→    ctx.beginPath();
+  1329→    ctx.arc(p.x, p.y, Math.max(0.6, p.size * lifeRatio), 0, Math.PI * 2);
+  1330→    ctx.fill();
+  1331→  }
+  1332→  ctx.restore();
+  1333→}
+  1334→
+  1335→// ---------------------------------------------------------------------------
+  1336→// Plataformas multi-piso (estilo Grand Chase)
+  1337→// ---------------------------------------------------------------------------
+  1338→
+  1339→export function drawPlatforms(ctx: CanvasRenderingContext2D, stage: StageDef, t: number): void {
+  1340→  for (let i = 0; i < PLATFORMS.length; i++) {
+  1341→    const p = PLATFORMS[i];
+  1342→    const h = 18;
+  1343→    // cuerpo de losa de piedra
+  1344→    const g = ctx.createLinearGradient(0, p.y, 0, p.y + h);
+  1345→    g.addColorStop(0, shade(stage.palette.ground, 0.34));
+  1346→    g.addColorStop(0.35, shade(stage.palette.ground, 0.05));
+  1347→    g.addColorStop(1, '#08040f');
+  1348→    ctx.fillStyle = g;
+  1349→    roundRect(ctx, p.x, p.y, p.w, h, 5);
+  1350→    ctx.fill();
+  1351→    // canto superior brillante
+  1352→    ctx.fillStyle = 'rgba(255,255,255,0.2)';
+  1353→    ctx.fillRect(p.x + 3, p.y, p.w - 6, 2.4);
+  1354→    ctx.save();
+  1355→    ctx.globalAlpha = 0.55;
+  1356→    ctx.strokeStyle = stage.palette.accent;
+  1357→    ctx.lineWidth = 1.4;
+  1358→    ctx.beginPath();
+  1359→    ctx.moveTo(p.x + 3, p.y + 3.4);
+  1360→    ctx.lineTo(p.x + p.w - 3, p.y + 3.4);
+  1361→    ctx.stroke();
+  1362→    ctx.restore();
+  1363→    // luces rúnicas que pulsan
+  1364→    const runes = Math.max(2, Math.round(p.w / 110));
+  1365→    for (let r = 0; r < runes; r++) {
+  1366→      const rx = p.x + ((r + 0.5) * p.w) / runes;
+  1367→      const on = 0.4 + Math.sin(t * 2.4 + i * 1.7 + r * 2.1) * 0.3;
+  1368→      ctx.save();
+  1369→      ctx.globalAlpha = on;
+  1370→      ctx.fillStyle = stage.palette.accent;
+  1371→      ctx.shadowColor = stage.palette.accent;
+  1372→      ctx.shadowBlur = 6;
+  1373→      ctx.beginPath();
+  1374→      ctx.arc(rx, p.y + h * 0.62, 2.2, 0, Math.PI * 2);
+  1375→      ctx.fill();
+  1376→      ctx.restore();
+  1377→    }
+  1378→    // soportes suspendidos
+  1379→    ctx.save();
+  1380→    ctx.globalAlpha = 0.5;
+  1381→    ctx.strokeStyle = '#3a2f52';
+  1382→    ctx.lineWidth = 3;
+  1383→    ctx.beginPath();
+  1384→    ctx.moveTo(p.x + p.w * 0.2, p.y + h);
+  1385→    ctx.lineTo(p.x + p.w * 0.2, p.y + h + 10 + Math.sin(t * 1.8 + i) * 2);
+  1386→    ctx.moveTo(p.x + p.w * 0.8, p.y + h);
+  1387→    ctx.lineTo(p.x + p.w * 0.8, p.y + h + 10 + Math.cos(t * 1.6 + i) * 2);
+  1388→    ctx.stroke();
+  1389→    ctx.restore();
+  1390→  }
+  1391→}
+  1392→
+  1393→// ---------------------------------------------------------------------------
+  1394→// Núcleo, portal y fondo con scroll parallax
+  1395→// ---------------------------------------------------------------------------
+  1396→
+  1397→export function drawCore(
+  1398→  ctx: CanvasRenderingContext2D,
+  1399→  ratio: number,
+  1400→  t: number,
+  1401→  invincible: boolean
+  1402→): void {
+  1403→  const x = CORE_X;
+  1404→  const baseY = GROUND_Y + 8;
+  1405→  const pulse = 0.9 + Math.sin(t * 3) * 0.1;
+  1406→  const color = invincible ? '#ffd166' : ratio > 0.5 ? '#7de3ff' : ratio > 0.25 ? '#ffd166' : '#ff4d6d';
+  1407→
+  1408→  drawShadow(ctx, x, baseY, 34, 0.4);
+  1409→
+  1410→  // pedestal
+  1411→  ctx.fillStyle = '#181226';
+  1412→  roundRect(ctx, x - 26, baseY - 12, 52, 16, 5);
+  1413→  ctx.fill();
+  1414→  ctx.fillStyle = '#241a3a';
+  1415→  roundRect(ctx, x - 20, baseY - 18, 40, 10, 4);
+  1416→  ctx.fill();
+  1417→
+  1418→  // cristal
+  1419→  ctx.save();
+  1420→  ctx.translate(x, baseY - 52);
+  1421→  ctx.rotate(Math.sin(t * 1.4) * 0.05);
+  1422→  ctx.scale(pulse, pulse);
+  1423→  ctx.fillStyle = color;
+  1424→  ctx.globalAlpha = 0.92;
+  1425→  ctx.shadowColor = color;
+  1426→  ctx.shadowBlur = 26;
+  1427→  ctx.beginPath();
+  1428→  ctx.moveTo(0, -40);
+  1429→  ctx.lineTo(17, -8);
+  1430→  ctx.lineTo(9, 30);
+  1431→  ctx.lineTo(-9, 30);
+  1432→  ctx.lineTo(-17, -8);
+  1433→  ctx.closePath();
+  1434→  ctx.fill();
+  1435→  ctx.shadowBlur = 0;
+  1436→  ctx.fillStyle = 'rgba(255,255,255,0.5)';
+  1437→  ctx.beginPath();
+  1438→  ctx.moveTo(-6, -22);
+  1439→  ctx.lineTo(2, -10);
+  1440→  ctx.lineTo(-4, 4);
+  1441→  ctx.lineTo(-11, -10);
+  1442→  ctx.closePath();
+  1443→  ctx.fill();
+  1444→  ctx.restore();
+  1445→
+  1446→  // anillo de vida
+  1447→  ctx.save();
+  1448→  ctx.strokeStyle = 'rgba(255,255,255,0.14)';
+  1449→  ctx.lineWidth = 4;
+  1450→  ctx.beginPath();
+  1451→  ctx.arc(x, baseY - 52, 34, 0, Math.PI * 2);
+  1452→  ctx.stroke();
+  1453→  ctx.strokeStyle = color;
+  1454→  ctx.beginPath();
+  1455→  ctx.arc(x, baseY - 52, 34, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * Math.max(0, ratio));
+  1456→  ctx.stroke();
+  1457→  ctx.restore();
+  1458→
+  1459→  if (invincible) {
+  1460→    ctx.save();
+  1461→    ctx.globalAlpha = 0.3 + Math.sin(t * 5) * 0.12;
+  1462→    ctx.strokeStyle = '#ffd166';
+  1463→    ctx.lineWidth = 2.4;
+  1464→    ctx.beginPath();
+  1465→    ctx.arc(x, baseY - 46, 48, 0, Math.PI * 2);
+  1466→    ctx.stroke();
+  1467→    ctx.restore();
+  1468→  }
+  1469→}
+  1470→
+  1471→export function drawPortal(ctx: CanvasRenderingContext2D, x: number, t: number, open: boolean): void {
+  1472→  const y = GROUND_Y - 40;
+  1473→  ctx.save();
+  1474→  ctx.translate(x, y);
+  1475→  // grieta vertical
+  1476→  ctx.strokeStyle = 'rgba(255,80,140,0.75)';
+  1477→  ctx.lineWidth = 3;
+  1478→  ctx.beginPath();
+  1479→  ctx.moveTo(0, -84);
+  1480→  for (let i = 0; i <= 6; i++) {
+  1481→    const yy = -84 + i * 14;
+  1482→    ctx.lineTo(Math.sin(i * 2.7 + t) * 5, yy);
+  1483→  }
+  1484→  ctx.stroke();
+  1485→  if (open) {
+  1486→    const r = 44 + Math.sin(t * 5) * 5;
+  1487→    ctx.globalAlpha = 0.5;
+  1488→    const g = ctx.createRadialGradient(0, -40, 4, 0, -40, r);
+  1489→    g.addColorStop(0, 'rgba(176,107,255,0.95)');
+  1490→    g.addColorStop(0.55, 'rgba(90,30,150,0.6)');
+  1491→    g.addColorStop(1, 'rgba(20,6,40,0)');
+  1492→    ctx.fillStyle = g;
+  1493→    ctx.beginPath();
+  1494→    ctx.ellipse(0, -40, r * 0.7, r, 0, 0, Math.PI * 2);
+  1495→    ctx.fill();
+  1496→    ctx.globalAlpha = 0.85;
+  1497→    ctx.strokeStyle = '#c9a0ff';
+  1498→    ctx.lineWidth = 2.4;
+  1499→    for (let i = 0; i < 3; i++) {
+  1500→      const rr = r * (0.4 + i * 0.2);
+  1501→      const a0 = t * (2 + i) % (Math.PI * 2);
+  1502→      ctx.beginPath();
+  1503→      ctx.ellipse(0, -40, rr * 0.55, rr, 0, a0, a0 + Math.PI * 1.2);
+  1504→      ctx.stroke();
+  1505→    }
+  1506→    for (let i = 0; i < 5; i++) {
+  1507→      const a = t * 3 + i * 1.26;
+  1508→      ctx.fillStyle = 'rgba(255,180,255,0.85)';
+  1509→      ctx.beginPath();
+  1510→      ctx.arc(Math.cos(a) * 20, -40 + Math.sin(a) * 34, 2, 0, Math.PI * 2);
+  1511→      ctx.fill();
+  1512→    }
+  1513→  }
+  1514→  ctx.restore();
+  1515→}
+  1516→
+  1517→export function drawBackground(
+  1518→  ctx: CanvasRenderingContext2D,
+  1519→  stage: StageDef,
+  1520→  t: number,
+  1521→  camX: number
+  1522→): void {
+  1523→  const corruption = stage.corruption;
+  1524→  // cielo
+  1525→  const sky = ctx.createLinearGradient(0, 0, 0, VIEW_H);
+  1526→  sky.addColorStop(0, shade(stage.palette.sky, 0.06));
+  1527→  sky.addColorStop(0.55, stage.palette.sky);
+  1528→  sky.addColorStop(0.82, shade(stage.palette.sky, -0.16));
+  1529→  sky.addColorStop(1, '#0a0512');
+  1530→  ctx.fillStyle = sky;
+  1531→  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  1532→
+  1533→  // bandas de nebulosa (dos halos anchos que derivan lento)
+  1534→  for (let i = 0; i < 2; i++) {
+  1535→    const nx = ((i * 620 - camX * 0.05 + t * (i === 0 ? 6 : -4)) % (VIEW_W + 500) + VIEW_W + 500) % (VIEW_W + 500) - 250;
+  1536→    const ny = 120 + i * 90;
+  1537→    const g = ctx.createRadialGradient(nx, ny, 10, nx, ny, 260);
+  1538→    g.addColorStop(0, i === 0 ? 'rgba(176,107,255,0.20)' : 'rgba(80,180,255,0.14)');
+  1539→    g.addColorStop(1, 'rgba(0,0,0,0)');
+  1540→    ctx.fillStyle = g;
+  1541→    ctx.fillRect(nx - 260, ny - 260, 520, 520);
+  1542→  }
+  1543→
+  1544→  // estrellas
+  1545→  for (let i = 0; i < 60; i++) {
+  1546→    const sx = (hash(i * 7.3) * 1400 - camX * 0.04) % VIEW_W;
+  1547→    const x = sx < 0 ? sx + VIEW_W : sx;
+  1548→    const y = hash(i * 3.1) * 230;
+  1549→    const tw = 0.4 + hash(i * 9.7) * 0.6;
+  1550→    ctx.globalAlpha = (0.4 + Math.sin(t * 1.6 + i) * 0.28) * tw;
+  1551→    ctx.fillStyle = i % 7 === 0 ? '#9fdcff' : '#efe6ff';
+  1552→    ctx.fillRect(x, y, 1.8, 1.8);
+  1553→  }
+  1554→  ctx.globalAlpha = 1;
+  1555→
+  1556→  // luna sangrienta con halo doble
+  1557→  const moonX = 760 - camX * 0.03;
+  1558→  const moonY = 96;
+  1559→  const mg = ctx.createRadialGradient(moonX, moonY, 12, moonX, moonY, 120);
+  1560→  mg.addColorStop(0, 'rgba(255,120,140,0.42)');
+  1561→  mg.addColorStop(0.5, 'rgba(255,120,160,0.13)');
+  1562→  mg.addColorStop(1, 'rgba(255,120,140,0)');
+  1563→  ctx.fillStyle = mg;
+  1564→  ctx.beginPath();
+  1565→  ctx.arc(moonX, moonY, 120, 0, Math.PI * 2);
+  1566→  ctx.fill();
+  1567→  ctx.strokeStyle = 'rgba(255,170,180,0.28)';
+  1568→  ctx.lineWidth = 1.4;
+  1569→  ctx.beginPath();
+  1570→  ctx.arc(moonX, moonY, 58 + Math.sin(t * 1.2) * 3, 0, Math.PI * 2);
+  1571→  ctx.stroke();
+  1572→  ctx.fillStyle = corruption > 0.5 ? '#ffb3ad' : '#f7dcff';
+  1573→  ctx.beginPath();
+  1574→  ctx.arc(moonX, moonY, 36, 0, Math.PI * 2);
+  1575→  ctx.fill();
+  1576→  ctx.fillStyle = 'rgba(120,20,60,0.35)';
+  1577→  ctx.beginPath();
+  1578→  ctx.arc(moonX - 9, moonY - 7, 7, 0, Math.PI * 2);
+  1579→  ctx.arc(moonX + 10, moonY + 8, 5, 0, Math.PI * 2);
+  1580→  ctx.fill();
+  1581→
+  1582→  // capa lejana: skyline
+  1583→  drawSkyline(ctx, camX * 0.16, 300, 118, shade(stage.palette.sky, -0.5), 0.75, 0);
+  1584→  // capa media: edificios rotos con ventanas neón
+  1585→  drawSkyline(ctx, camX * 0.38 + 60, 360, 170, shade(stage.palette.sky, -0.66), 0.95 + corruption * 0.5, corruption);
+  1586→  // venas de corrupción en capa media
+  1587→  ctx.strokeStyle = stage.palette.accent;
+  1588→  ctx.globalAlpha = 0.3 + corruption * 0.35;
+  1589→  ctx.lineWidth = 2;
+  1590→  for (let i = 0; i < 9; i++) {
+  1591→    const bx = ((hash(i * 5.5) * 2600 - camX * 0.38) % 1400 + 1400) % 1400 - 200;
+  1592→    const bh = 170 * (0.55 + hash(i * 2.2) * 0.5);
+  1593→    const by = 360 - bh;
+  1594→    ctx.beginPath();
+  1595→    ctx.moveTo(bx + 20, by + bh * 0.3);
+  1596→    ctx.quadraticCurveTo(bx + 34, by + bh * 0.6, bx + 12, by + bh);
+  1597→    ctx.stroke();
+  1598→  }
+  1599→  ctx.globalAlpha = 1;
+  1600→
+  1601→  // niebla en dos bandas que derivan
+  1602→  for (let i = 0; i < 2; i++) {
+  1603→    const fy = 250 + i * 60;
+  1604→    ctx.save();
+  1605→    ctx.globalAlpha = 0.34 - i * 0.1;
+  1606→    ctx.fillStyle = stage.palette.fog;
+  1607→    const drift = ((t * (10 + i * 7) - camX * 0.12) % (VIEW_W + 240) + VIEW_W + 240) % (VIEW_W + 240) - 120;
+  1608→    ctx.beginPath();
+  1609→    ctx.moveTo(-20, fy + 40);
+  1610→    for (let x = -20; x <= VIEW_W + 20; x += 60) {
+  1611→      ctx.lineTo(x, fy + Math.sin((x + drift) * 0.011 + i * 2.2) * 16);
+  1612→    }
+  1613→    ctx.lineTo(VIEW_W + 20, fy + 90);
+  1614→    ctx.lineTo(-20, fy + 90);
+  1615→    ctx.closePath();
+  1616→    ctx.fill();
+  1617→    ctx.restore();
+  1618→  }
+  1619→
+  1620→  // suelo
+  1621→  const groundGrad = ctx.createLinearGradient(0, GROUND_Y - 10, 0, VIEW_H);
+  1622→  groundGrad.addColorStop(0, shade(stage.palette.ground, 0.16));
+  1623→  groundGrad.addColorStop(0.4, shade(stage.palette.ground, 0.02));
+  1624→  groundGrad.addColorStop(1, '#060310');
+  1625→  ctx.fillStyle = groundGrad;
+  1626→  ctx.fillRect(0, GROUND_Y - 10, VIEW_W, VIEW_H - GROUND_Y + 10);
+  1627→  // línea de acera brillante (guía del carril, estilo GrandChase)
+  1628→  ctx.fillStyle = 'rgba(255,255,255,0.14)';
+  1629→  ctx.fillRect(0, GROUND_Y - 10, VIEW_W, 3);
+  1630→  ctx.save();
+  1631→  ctx.globalAlpha = 0.5;
+  1632→  ctx.strokeStyle = stage.palette.accent;
+  1633→  ctx.lineWidth = 1.4;
+  1634→  ctx.beginPath();
+  1635→  ctx.moveTo(0, GROUND_Y - 12.5);
+  1636→  ctx.lineTo(VIEW_W, GROUND_Y - 12.5);
+  1637→  ctx.stroke();
+  1638→  ctx.restore();
+  1639→  // baldosas y grietas brillantes (parallax 1:1)
+  1640→  ctx.strokeStyle = 'rgba(255,255,255,0.07)';
+  1641→  ctx.lineWidth = 1;
+  1642→  const tileW = 64;
+  1643→  const off = camX % tileW;
+  1644→  for (let x = -off; x < VIEW_W; x += tileW) {
+  1645→    ctx.beginPath();
+  1646→    ctx.moveTo(x, GROUND_Y - 7);
+  1647→    ctx.lineTo(x - 14, VIEW_H);
+  1648→    ctx.stroke();
+  1649→  }
+  1650→  ctx.strokeStyle = stage.palette.accent;
+  1651→  for (let i = 0; i < 12; i++) {
+  1652→    const cx = ((hash(i * 11.3) * WORLD_W - camX) % (VIEW_W + 200) + VIEW_W + 200) % (VIEW_W + 200) - 100;
+  1653→    const cy = GROUND_Y + 18 + hash(i * 6.1) * 52;
+  1654→    ctx.globalAlpha = 0.35 + Math.sin(t * 2 + i) * 0.14;
+  1655→    ctx.lineWidth = 1.6;
+  1656→    ctx.beginPath();
+  1657→    ctx.moveTo(cx, cy);
+  1658→    ctx.lineTo(cx + 14, cy + 7);
+  1659→    ctx.lineTo(cx + 8, cy + 16);
+  1660→    ctx.stroke();
+  1661→  }
+  1662→  ctx.globalAlpha = 1;
+  1663→  // escombros
+  1664→  ctx.fillStyle = 'rgba(255,255,255,0.06)';
+  1665→  for (let i = 0; i < 14; i++) {
+  1666→    const dx = ((hash(i * 13.7) * WORLD_W - camX) % (VIEW_W + 100) + VIEW_W + 100) % (VIEW_W + 100) - 50;
+  1667→    const dy = GROUND_Y + 12 + hash(i * 4.9) * 56;
+  1668→    ctx.fillRect(dx, dy, 6 + hash(i) * 10, 3);
+  1669→  }
+  1670→
+  1671→  // brasas de corrupción flotando
+  1672→  const emberCount = Math.round(14 + corruption * 26);
+  1673→  for (let i = 0; i < emberCount; i++) {
+  1674→    const ex = ((hash(i * 17.1) * 2000 + t * (9 + hash(i) * 16) - camX * 0.9) % (VIEW_W + 60) + VIEW_W + 60) % (VIEW_W + 60) - 30;
+  1675→    const ey = 180 + hash(i * 3.7) * 320 - ((t * 14 * (0.4 + hash(i * 2.9))) % 260);
+  1676→    ctx.globalAlpha = 0.55 * Math.max(0, Math.min(1, (ey - 60) / 300));
+  1677→    ctx.fillStyle = i % 3 === 0 ? stage.palette.accent : '#ff9a5a';
+  1678→    ctx.beginPath();
+  1679→    ctx.arc(ex, ey, 1.4 + hash(i * 8.3) * 1.6, 0, Math.PI * 2);
+  1680→    ctx.fill();
+  1681→  }
+  1682→  ctx.globalAlpha = 1;
+  1683→
+  1684→  // viñeta para profundidad
+  1685→  const vig = ctx.createRadialGradient(VIEW_W / 2, VIEW_H / 2, VIEW_H * 0.44, VIEW_W / 2, VIEW_H / 2, VIEW_H * 0.95);
+  1686→  vig.addColorStop(0, 'rgba(0,0,0,0)');
+  1687→  vig.addColorStop(1, 'rgba(1,0,6,0.5)');
+  1688→  ctx.fillStyle = vig;
+  1689→  ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+  1690→}
+  1691→
+  1692→function drawSkyline(
+  1693→  ctx: CanvasRenderingContext2D,
+  1694→  offset: number,
+  1695→  baseY: number,
+  1696→  maxH: number,
+  1697→  bodyColor: string,
+  1698→  broken: number,
+  1699→  neon: number
+  1700→): void {
+  1701→  const span = 220;
+  1702→  const start = -((offset % span) + span) % span;
+  1703→  for (let i = -1; i < VIEW_W / span + 2; i++) {
+  1704→    const idx = Math.abs(Math.floor((offset / span) + i)) + 1;
+  1705→    const x = start + i * span;
+  1706→    const h = maxH * (0.4 + hash(idx * 3.7) * 0.6);
+  1707→    const w = 60 + hash(idx * 7.9) * 70;
+  1708→    // cuerpo del edificio con degradado vertical (más claro arriba)
+  1709→    const bg = ctx.createLinearGradient(0, baseY - h, 0, baseY + 40);
+  1710→    bg.addColorStop(0, shade(bodyColor, 0.1));
+  1711→    bg.addColorStop(1, shade(bodyColor, -0.35));
+  1712→    ctx.fillStyle = bg;
+  1713→    ctx.fillRect(x, baseY - h, w, h + 40);
+  1714→    // antena con luz roja parpadeante
+  1715→    if (hash(idx * 2.3) > 0.6) {
+  1716→      ctx.fillRect(x + w / 2 - 1, baseY - h - 22, 2, 22);
+  1717→      ctx.save();
+  1718→      ctx.globalAlpha = 0.4 + Math.sin(offset * 0.05 + idx * 3) * 0.35;
+  1719→      ctx.fillStyle = '#ff5470';
+  1720→      ctx.beginPath();
+  1721→      ctx.arc(x + w / 2, baseY - h - 24, 2.6, 0, Math.PI * 2);
+  1722→      ctx.fill();
+  1723→      ctx.restore();
+  1724→    }
+  1725→    // grid de ventanas encendidas (cálidas y frías mezcladas)
+  1726→    if (hash(idx * 5.1) < broken) {
+  1727→      for (let wy = 0; wy < h - 20; wy += 18) {
+  1728→        for (let wx = 6; wx < w - 8; wx += 16) {
+  1729→          const seed = hash(idx * 31.7 + wy * wx);
+  1730→          if (seed > 0.68) {
+  1731→            ctx.fillStyle = seed > 0.9 ? 'rgba(125,214,255,0.34)' : 'rgba(255,180,90,0.3)';
+  1732→            ctx.fillRect(x + wx, baseY - h + 10 + wy, 5, 7);
+  1733→          }
+  1734→        }
+  1735→      }
+  1736→    }
+  1737→    // letreros de neón verticales en la capa media
+  1738→    if (neon > 0 && hash(idx * 13.1) > 0.55) {
+  1739→      const nx = x + 10 + hash(idx * 17.3) * (w - 26);
+  1740→      const ny = baseY - h + 16;
+  1741→      const nh = 26 + hash(idx * 19.7) * 30;
+  1742→      const flick = 0.55 + Math.sin(offset * 0.09 + idx * 7.7) * 0.3;
+  1743→      ctx.save();
+  1744→      ctx.globalAlpha = Math.max(0.25, flick) * (0.5 + neon * 0.4);
+  1745→      ctx.fillStyle = hash(idx * 23.9) > 0.5 ? '#ff6bd6' : '#6be4ff';
+  1746→      ctx.shadowColor = ctx.fillStyle;
+  1747→      ctx.shadowBlur = 9;
+  1748→      ctx.fillRect(nx, ny, 4, nh);
+  1749→      ctx.restore();
+  1750→    }
+  1751→  }
+  1752→}
+  1753→
+  1754→// ---------------------------------------------------------------------------
+  1755→// Overlays de pantalla (sin cámara)
+  1756→// ---------------------------------------------------------------------------
+  1757→
+  1758→export function drawBossBar(
+  1759→  ctx: CanvasRenderingContext2D,
+  1760→  name: string,
+  1761→  hp: number,
+  1762→  max: number
+  1763→): void {
+  1764→  const w = 300;
+  1765→  const h = 14;
+  1766→  const x = 18;
+  1767→  const y = 46;
+  1768→  const pct = Math.max(0, hp / max);
+  1769→  ctx.save();
+  1770→  ctx.font = '800 12px "Trebuchet MS", sans-serif';
+  1771→  ctx.fillStyle = 'rgba(255,255,255,0.92)';
+  1772→  ctx.fillText(name.toUpperCase(), x, y - 5);
+  1773→  ctx.fillStyle = 'rgba(4,2,10,0.75)';
+  1774→  roundRect(ctx, x, y, w, h, 5);
+  1775→  ctx.fill();
+  1776→  const g = ctx.createLinearGradient(x, 0, x + w, 0);
+  1777→  g.addColorStop(0, '#ff4d6d');
+  1778→  g.addColorStop(1, '#ff9a5a');
+  1779→  ctx.fillStyle = g;
+  1780→  roundRect(ctx, x + 2, y + 2, Math.max(2, (w - 4) * pct), h - 4, 3);
+  1781→  ctx.fill();
+  1782→  // segmentos
+  1783→  ctx.strokeStyle = 'rgba(4,2,10,0.65)';
+  1784→  ctx.lineWidth = 2;
+  1785→  for (let i = 1; i < 6; i++) {
+  1786→    ctx.beginPath();
+  1787→    ctx.moveTo(x + (w / 6) * i, y);
+  1788→    ctx.lineTo(x + (w / 6) * i, y + h);
+  1789→    ctx.stroke();
+  1790→  }
+  1791→  ctx.restore();
+  1792→}
+  1793→
+  1794→export function drawWaveBanner(
+  1795→  ctx: CanvasRenderingContext2D,
+  1796→  title: string,
+  1797→  sub: string,
+  1798→  alpha: number
+  1799→): void {
+  1800→  ctx.save();
+  1801→  ctx.globalAlpha = Math.min(1, alpha);
+  1802→  ctx.textAlign = 'center';
+  1803→  ctx.font = '900 44px "Trebuchet MS", sans-serif';
+  1804→  ctx.fillStyle = 'rgba(4,2,10,0.6)';
+  1805→  ctx.fillText(title, VIEW_W / 2 + 2, 198 + 2);
+  1806→  const g = ctx.createLinearGradient(0, 160, 0, 210);
+  1807→  g.addColorStop(0, '#ffffff');
+  1808→  g.addColorStop(1, '#ff9ab8');
+  1809→  ctx.fillStyle = g;
+  1810→  ctx.fillText(title, VIEW_W / 2, 198);
+  1811→  ctx.font = '800 15px "Trebuchet MS", sans-serif';
+  1812→  ctx.fillStyle = '#ffd166';
+  1813→  ctx.fillText(sub, VIEW_W / 2, 226);
+  1814→  ctx.restore();
+  1815→}
+  1816→
+  1817→export function drawOffscreenPortalMarker(
+  1818→  ctx: CanvasRenderingContext2D,
+  1819→  portalX: number,
+  1820→  camX: number,
+  1821→  t: number
+  1822→): void {
+  1823→  const screenX = portalX - camX;
+  1824→  if (screenX > 30 && screenX < VIEW_W - 30) return;
+  1825→  const x = screenX <= 30 ? 26 : VIEW_W - 26;
+  1826→  const dir = screenX <= 30 ? -1 : 1;
+  1827→  ctx.save();
+  1828→  ctx.globalAlpha = 0.65 + Math.sin(t * 6) * 0.25;
+  1829→  ctx.fillStyle = '#c9a0ff';
+  1830→  ctx.beginPath();
+  1831→  ctx.moveTo(x + dir * 10, VIEW_H / 2);
+  1832→  ctx.lineTo(x - dir * 8, VIEW_H / 2 - 12);
+  1833→  ctx.lineTo(x - dir * 8, VIEW_H / 2 + 12);
+  1834→  ctx.closePath();
+  1835→  ctx.fill();
+  1836→  ctx.font = '800 10px "Trebuchet MS", sans-serif';
+  1837→  ctx.textAlign = 'center';
+  1838→  ctx.fillText('PORTAL', x, VIEW_H / 2 + 30);
+  1839→  ctx.restore();
+  1840→}
+  1841→
+  1842→// ---------------------------------------------------------------------------
+  1843→// Cinemática de Descent Skill (estilo GrandChase Mobile)
+  1844→// ---------------------------------------------------------------------------
+  1845→
+  1846→export interface DescentCine {
+  1847→  name: string;
+  1848→  /** Título gigante del Cut-In (ej. 'HELLFIRE CASCADE') */
+  1849→  title: string;
+  1850→  color: string;
+  1851→  artKey: string;
+  1852→  t: number;
+  1853→  dur: number;
+  1854→  /** Daño total del burst para el número gigante */
+  1855→  damage?: number;
+  1856→}
+  1857→
+  1858→function easeOutExpo(x: number): number {
+  1859→  return x >= 1 ? 1 : 1 - Math.pow(2, -10 * x);
+  1860→}
+  1861→
+  1862→/**
+  1863→ * SISTEMA DE BURST CINEMÁTICO — Cut-In de 1.2s estilo anime:
+  1864→ * congela el tiempo del fondo, oscurece con líneas de velocidad, cruza un
+  1865→ * banner diagonal con el primer plano del personaje (ojos brillando con el
+  1866→ * destello elemental) y el texto gigante 'BURST: TITULO'. Al terminar,
+  1867→ * el motor ejecuta la explosión elemental masiva (game-engine).
+  1868→ */
+  1869→export function drawDescentCinematic(
+  1870→  ctx: CanvasRenderingContext2D,
+  1871→  cine: DescentCine,
+  1872→  art: HTMLCanvasElement | null,
+  1873→  face: HTMLCanvasElement | null = null
+  1874→): void {
+  1875→  const { color, name, title } = cine;
+  1876→  const p = cine.t / cine.dur;
+  1877→  const W = VIEW_W;
+  1878→  const H = VIEW_H;
+  1879→
+  1880→  // --- oscurecimiento dramático del fondo (la acción sigue a cámara lenta) ---
+  1881→  const dark = Math.min(1, p * 4) * 0.82;
+  1882→  ctx.fillStyle = `rgba(2,0,8,${dark})`;
+  1883→  ctx.fillRect(0, 0, W, H);
+  1884→
+  1885→  // --- ráfagas de energía elemental + líneas de velocidad diagonales ---
+  1886→  ctx.save();
+  1887→  ctx.globalAlpha = 0.3 + Math.sin(cine.t * 22) * 0.12;
+  1888→  ctx.translate(W / 2, H / 2);
+  1889→  ctx.rotate(-0.16);
+  1890→  for (let i = 0; i < 16; i++) {
+  1891→    const yy = ((i * 47 + cine.t * 620) % (H + 140)) - 70;
+  1892→    ctx.globalAlpha = 0.1 + hash(i * 3.7) * 0.2;
+  1893→    ctx.fillStyle = i % 3 === 0 ? '#ffffff' : color;
+  1894→    ctx.fillRect(-W, yy, W * 2, 2 + hash(i) * 3);
+  1895→  }
+  1896→  ctx.restore();
+  1897→  // ráfagas radiales desde el centro
+  1898→  ctx.save();
+  1899→  ctx.translate(W * 0.5, H * 0.5);
+  1900→  ctx.rotate(p * 1.1);
+  1901→  for (let i = 0; i < 20; i++) {
+  1902→    const a = (i / 20) * Math.PI * 2;
+  1903→    const inner = 150 + (i % 3) * 50;
+  1904→    const len = 120 + hash(i * 3.3) * 220;
+  1905→    ctx.save();
+  1906→    ctx.rotate(a);
+  1907→    ctx.globalAlpha = 0.14 + hash(i * 7.7) * 0.2;
+  1908→    ctx.strokeStyle = i % 4 === 0 ? '#ffffff' : color;
+  1909→    ctx.lineWidth = 2 + hash(i) * 2.6;
+  1910→    ctx.beginPath();
+  1911→    ctx.moveTo(inner, 0);
+  1912→    ctx.lineTo(inner + len, 0);
+  1913→    ctx.stroke();
+  1914→    ctx.restore();
+  1915→  }
+  1916→  ctx.restore();
+  1917→
+  1918→  // =========================================================
+  1919→  // BANNER DIAGONAL 'CUT-IN' que cruza la pantalla
+  1920→  // entra (p 0.05→0.3) — sostiene — sale (p 0.72→1.0)
+  1921→  // =========================================================
+  1922→  const slideIn = easeOutExpo(Math.min(1, Math.max(0, (p - 0.05) / 0.25)));
+  1923→  const slideOut = easeOutExpo(Math.min(1, Math.max(0, (p - 0.72) / 0.28)));
+  1924→  const offX = -W + slideIn * W + slideOut * W * 1.15;
+  1925→
+  1926→  ctx.save();
+  1927→  ctx.translate(offX, 0);
+  1928→  ctx.rotate(-0.075);
+  1929→
+  1930→  // banda diagonal (dos capas: color y oscura)
+  1931→  const bandH = H * 0.5;
+  1932→  const bandY = H * 0.2;
+  1933→  ctx.save();
+  1934→  ctx.globalAlpha = 0.92;
+  1935→  ctx.fillStyle = `rgba(6,3,14,0.94)`;
+  1936→  ctx.fillRect(-80, bandY, W + 160, bandH);
+  1937→  ctx.fillStyle = color;
+  1938→  ctx.globalAlpha = 0.85;
+  1939→  ctx.fillRect(-80, bandY, W + 160, 7);
+  1940→  ctx.fillRect(-80, bandY + bandH - 7, W + 160, 7);
+  1941→  ctx.globalAlpha = 0.3;
+  1942→  for (let i = 0; i < 5; i++) {
+  1943→    const sy = bandY + 16 + i * (bandH / 5);
+  1944→    ctx.fillRect(-80, sy, W + 160, 1.6);
+  1945→  }
+  1946→  ctx.restore();
+  1947→
+  1948→  // --- arte en primer plano dentro del banner ---
+  1949→  const closeArt = face ?? art;
+  1950→  if (closeArt) {
+  1951→    const artH = bandH * 1.28;
+  1952→    const artW = artH * (closeArt.width / closeArt.height);
+  1953→    const ax = W * 0.6 - artW * 0.5;
+  1954→    const ay = bandY + bandH * 0.5 - artH * 0.52;
+  1955→    const zoom = 1 + (1 - slideIn) * 0.25;
+  1956→    ctx.save();
+  1957→    ctx.beginPath();
+  1958→    ctx.rect(-80, bandY, W + 160, bandH);
+  1959→    ctx.clip();
+  1960→    // resplandor del elemento detrás del personaje
+  1961→    const gg = ctx.createRadialGradient(W * 0.6, bandY + bandH * 0.5, 20, W * 0.6, bandY + bandH * 0.5, artH * 0.62);
+  1962→    gg.addColorStop(0, `${color}77`);
+  1963→    gg.addColorStop(1, `${color}00`);
+  1964→    ctx.fillStyle = gg;
+  1965→    ctx.fillRect(-80, bandY, W + 160, bandH);
+  1966→    ctx.shadowColor = color;
+  1967→    ctx.shadowBlur = 30;
+  1968→    ctx.drawImage(
+  1969→      closeArt,
+  1970→      ax + artW * (1 - zoom) * 0.5, ay + artH * (1 - zoom) * 0.5,
+  1971→      artW * zoom, artH * zoom
+  1972→    );
+  1973→    ctx.shadowBlur = 0;
+  1974→    // --- ojos brillando con destello elemental ---
+  1975→    const exX = ax + artW * 0.5;
+  1976→    const exY = ay + artH * (face ? 0.44 : 0.24);
+  1977→    const eyeFlash = Math.max(0, Math.min(1, (p - 0.18) * 3)) * (0.72 + Math.sin(cine.t * 18) * 0.28);
+  1978→    ctx.save();
+  1979→    ctx.globalCompositeOperation = 'lighter';
+  1980→    ctx.globalAlpha = eyeFlash;
+  1981→    const eg = ctx.createRadialGradient(exX, exY, 2, exX, exY, 60);
+  1982→    eg.addColorStop(0, '#ffffff');
+  1983→    eg.addColorStop(0.28, color);
+  1984→    eg.addColorStop(1, `${color}00`);
+  1985→    ctx.fillStyle = eg;
+  1986→    ctx.beginPath();
+  1987→    ctx.arc(exX, exY, 60, 0, Math.PI * 2);
+  1988→    ctx.fill();
+  1989→    // destellos cruzados desde los ojos
+  1990→    ctx.strokeStyle = '#ffffff';
+  1991→    ctx.lineWidth = 2.2;
+  1992→    ctx.beginPath();
+  1993→    ctx.moveTo(exX - 90, exY);
+  1994→    ctx.lineTo(exX + 90, exY);
+  1995→    ctx.moveTo(exX, exY - 60);
+  1996→    ctx.lineTo(exX, exY + 60);
+  1997→    ctx.stroke();
+  1998→    ctx.restore();
+  1999→    ctx.restore();
+  2000→  }
+
+[showing lines 1-2000 of 2082; use offset=2001 with limit to continue reading]
